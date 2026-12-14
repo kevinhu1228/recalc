@@ -15,7 +15,7 @@
 
 ## Output
 
-`{ok: true, filled: n}`.
+`{ok: true, filled: n, block: "B2:L6"}`, plus `note` when the header row above the block runs on past its right edge and some of those header columns hold no formula in the block's rows: `row 1 has headers through N1; M2:N6 have no formula`.
 
 ## Flow
 

@@ -39,7 +39,74 @@ impl Server {
             .engine
             .fill(from, to, dir, by)
             .map_err(|e| e.to_string())?;
-        Ok(json!({"ok": true, "filled": written.len()}))
+        let mut out = json!({"ok": true, "filled": written.len(), "block": format!("{from}:{to}")});
+        let block = crate::model::range_cells(from, to).unwrap_or_default();
+        if let Some(note) = self.reach_note(&block) {
+            out["note"] = json!(note);
+        }
+        Ok(out)
+    }
+
+    /// When the header row above a block runs on past its right edge, name the
+    /// header columns there whose rows in the block hold no formula: a fill, a
+    /// run or an answer type that stopped short of the table.
+    pub(super) fn reach_note(&self, block: &[String]) -> Option<String> {
+        let coords: Vec<_> = block.iter().filter_map(|n| cell_coord(n)).collect();
+        let sheet = coords.first()?.0;
+        let right = coords.iter().map(|c| c.1).max()?;
+        let top = coords.iter().map(|c| c.2).min()?.max(2);
+        let bottom = coords.iter().map(|c| c.2).max()?;
+        if bottom < top {
+            return None;
+        }
+        let header = top - 1;
+        let mut headers: Vec<u32> = self
+            .engine
+            .all_cells()
+            .filter(|c| c.source.is_none() && !c.value.trim().is_empty())
+            .filter_map(|c| match cell_coord(&c.name) {
+                Some((s, col, row)) if s == sheet && row == header && col > right => Some(col),
+                _ => None,
+            })
+            .collect();
+        headers.sort_unstable();
+        let last = *headers.last()?;
+        let bare: Vec<u32> = headers
+            .into_iter()
+            .filter(|&col| {
+                !(top..=bottom).any(|row| {
+                    self.engine
+                        .cell(&on_sheet(sheet, &a1_name(col, row)))
+                        .is_some_and(|c| c.source.is_some())
+                })
+            })
+            .collect();
+        // Runs of adjacent columns, each written as one block.
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        for &col in &bare {
+            match spans.last_mut() {
+                Some((_, end)) if *end + 1 == col => *end = col,
+                _ => spans.push((col, col)),
+            }
+        }
+        if spans.is_empty() {
+            return None;
+        }
+        let spans: Vec<String> = spans
+            .iter()
+            .map(|&(a, b)| {
+                on_sheet(
+                    sheet,
+                    &format!("{}:{}", a1_name(a, top), a1_name(b, bottom)),
+                )
+            })
+            .collect();
+        Some(format!(
+            "row {header} has headers through {}; {} {} no formula",
+            on_sheet(sheet, &a1_name(last, header)),
+            spans.join(", "),
+            if bare.len() > 1 { "have" } else { "has" }
+        ))
     }
 
     pub(super) fn edit_structure(

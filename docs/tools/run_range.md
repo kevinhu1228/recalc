@@ -15,7 +15,7 @@
 
 ## Output
 
-`{queued: [names], up_to_date: [names], need_a_person: [names], hint}`. It doesn't wait: read the answers with `get_range` as they land, or `await_cell` on one.
+`{queued: [names], up_to_date: [names], need_a_person: [names], hint}`. It doesn't wait: read the answers with `get_range` as they land, or `await_cell` on one. Plus `note`, as on `fill_range`, when header columns right of the block hold no formula.
 
 ## Flow
 

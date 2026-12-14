@@ -17,7 +17,7 @@ Give either two corners or a list of names.
 
 ## Output
 
-Block form: `[[value]]`, rows in order, empty cells as `""`. Named form: `{name: value}`, a cell that doesn't exist as `""`.
+Block form: `[[value]]`, rows in order, empty cells as `""`. When a cell in the block is in error (an answer its answer type rejected keeps its last value, often blank), the grid comes as `{values: [[value]], errors: {cell: message}}` instead. Named form: `{name: value}`, a cell that doesn't exist as `""`.
 
 ## Flow
 

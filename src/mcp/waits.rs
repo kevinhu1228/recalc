@@ -40,6 +40,17 @@ impl Server {
                 Err(e) => return vec![self.tool_out(conn, id, Err(e))],
             }
         }
+        // A failed agent cell won't settle by itself; say why now, not after the timeout.
+        if let Some(error) = self.stuck_error(&name) {
+            let out = json!({
+                "value": initial,
+                "changed": false,
+                "satisfied": false,
+                "state": "error",
+                "error": error,
+            });
+            return vec![self.tool_out(conn, id, Ok(out))];
+        }
         self.push_waiter(
             conn,
             id,
@@ -48,6 +59,20 @@ impl Server {
             Duration::from_millis(timeout),
         );
         Vec::new()
+    }
+
+    /// The error of an @ agent cell whose run failed, its answer rejected by
+    /// its answer type most often. It runs only when triggered, so a wait on
+    /// it could only time out.
+    pub(super) fn stuck_error(&self, name: &str) -> Option<String> {
+        match self.engine.cell(name) {
+            Some(Cell {
+                kind: CellKind::AgentCall,
+                state: crate::model::CellState::Error(e),
+                ..
+            }) => Some(e.clone()),
+            _ => None,
+        }
     }
 
     /// Register a blocking waiter. A re-call of the same wait on the same
@@ -284,12 +309,27 @@ impl Server {
                             "changed": value != *initial,
                             "satisfied": true,
                         })))
-                    } else if now >= waiter.deadline {
+                    } else if let Some(error) = self.stuck_error(&waiter.name) {
                         Some(Ok(json!({
+                            "value": value,
+                            "changed": value != *initial,
+                            "satisfied": false,
+                            "state": "error",
+                            "error": error,
+                        })))
+                    } else if now >= waiter.deadline {
+                        let mut out = json!({
                             "value": value,
                             "changed": false,
                             "satisfied": false,
-                        })))
+                        });
+                        if let Some(crate::model::CellState::Error(e)) =
+                            self.engine.cell(&waiter.name).map(|c| &c.state)
+                        {
+                            out["state"] = json!("error");
+                            out["error"] = json!(e);
+                        }
+                        Some(Ok(out))
                     } else {
                         None
                     }

@@ -1,6 +1,7 @@
 //! Read tools.
 
 use super::*;
+use crate::model::CellState;
 
 impl Server {
     pub(super) fn list_cells(&self) -> Value {
@@ -113,17 +114,23 @@ pub(super) fn get_range(engine: &Engine, args: &Value) -> std::result::Result<Va
     let (lo_c, hi_c) = (c1.min(c2), c1.max(c2));
     let (lo_r, hi_r) = (r1.min(r2), r1.max(r2));
     let mut rows = Vec::new();
+    // A cell in error shows its last value, often blank; the error says why.
+    let mut errors = serde_json::Map::new();
     for r in lo_r..=hi_r {
         let mut row = Vec::new();
         for c in lo_c..=hi_c {
-            row.push(
-                engine
-                    .cell(&on_sheet(sheet.as_deref(), &a1_name(c, r)))
-                    .map(|c| c.value.clone())
-                    .unwrap_or_default(),
-            );
+            let name = on_sheet(sheet.as_deref(), &a1_name(c, r));
+            let cell = engine.cell(&name);
+            if let Some(CellState::Error(e)) = cell.map(|c| &c.state) {
+                errors.insert(name, json!(e));
+            }
+            row.push(cell.map(|c| c.value.clone()).unwrap_or_default());
         }
         rows.push(row);
     }
-    Ok(json!(rows))
+    if errors.is_empty() {
+        Ok(json!(rows))
+    } else {
+        Ok(json!({"values": rows, "errors": errors}))
+    }
 }

@@ -387,12 +387,18 @@ impl Server {
                 } else {
                     let all = args["all"].as_bool().unwrap_or(false);
                     let out = self.engine.trigger_many(&names, by, all);
-                    Ok(json!({
+                    let mut out = json!({
                         "queued": out.ran,
                         "up_to_date": out.up_to_date,
                         "need_a_person": out.need_confirm,
                         "hint": "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last",
-                    }))
+                    });
+                    if args["from"].is_string() {
+                        if let Some(note) = self.reach_note(&names) {
+                            out["note"] = json!(note);
+                        }
+                    }
+                    Ok(out)
                 }
             }
             "ask_agent" => return self.ask_agent(conn, id, &args, by),

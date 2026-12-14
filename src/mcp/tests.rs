@@ -2077,3 +2077,193 @@ fn rename_sheet_renames_the_first_sheet_and_references_follow() {
     );
     assert_eq!(s.engine.sheets().first, "Runs");
 }
+
+#[tokio::test]
+async fn a_rejected_answer_ends_an_await_at_once_and_shows_in_get_range() {
+    let (_d, mut s) = server_with_agents("[agents]\nclaude = \"echo 11872.40\"\n");
+    init(&mut s, 0, "driver");
+    call(
+        &mut s,
+        0,
+        2,
+        "set_range",
+        json!({"from": "A1", "values": [
+            ["doc", "Withholding?"],
+            ["w2.md", "@claude('withholding in {$A2}')"]]}),
+    );
+    call(
+        &mut s,
+        0,
+        3,
+        "set_answer_type",
+        json!({"range": "B2:B2", "kind": "yesno"}),
+    );
+    // A wait that starts before the run ends when the answer is rejected,
+    // not at its timeout.
+    let outs = call(
+        &mut s,
+        0,
+        4,
+        "await_cell",
+        json!({"name": "B2", "predicate": "!= ''", "timeout_ms": 50000}),
+    );
+    assert!(outs.is_empty());
+    call(&mut s, 0, 5, "run_range", json!({"from": "B2", "to": "B2"}));
+    let started = Instant::now();
+    let r = wait_for(&mut s).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(r["satisfied"], false, "{r}");
+    assert_eq!(r["state"], "error", "{r}");
+    let error = r["error"].as_str().unwrap();
+    assert!(
+        error.contains("doesn't fit its answer type") && error.contains("11872.40"),
+        "{error}"
+    );
+    // A wait on the rejected cell returns at once, with or without a predicate.
+    for (n, args) in [
+        json!({"name": "B2", "predicate": "!= ''"}),
+        json!({"name": "B2"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let outs = call(&mut s, 0, 6 + n as u64, "await_cell", args);
+        let r = payload(&outs[0]);
+        assert_eq!(r["satisfied"], false, "{r}");
+        assert_eq!(r["error"], error, "{r}");
+    }
+    // get_range keeps the grid and adds the errors beside it.
+    let outs = call(&mut s, 0, 8, "get_range", json!({"from": "A1", "to": "B2"}));
+    let r = payload(&outs[0]);
+    assert_eq!(
+        r["values"],
+        json!([["doc", "Withholding?"], ["w2.md", ""]]),
+        "{r}"
+    );
+    assert_eq!(r["errors"], json!({"B2": error}), "{r}");
+    // A block with no errors reads as before: the bare grid.
+    let outs = call(&mut s, 0, 9, "get_range", json!({"from": "A1", "to": "A2"}));
+    assert_eq!(payload(&outs[0]), json!([["doc"], ["w2.md"]]));
+    // Re-run, the cell waits again instead of reporting its old error.
+    call(
+        &mut s,
+        0,
+        10,
+        "run_range",
+        json!({"from": "B2", "to": "B2"}),
+    );
+    let outs = call(
+        &mut s,
+        0,
+        11,
+        "await_cell",
+        json!({"name": "B2", "predicate": "!= ''"}),
+    );
+    assert!(outs.is_empty(), "{}", payload_text(&outs[0]));
+    assert_eq!(wait_for(&mut s).await["error"], error);
+}
+
+#[tokio::test]
+async fn an_await_on_a_failing_formula_still_waits() {
+    let (_d, mut s) = server();
+    init(&mut s, 0, "a1");
+    s.engine.set("tests", "= nosuch(1)", Actor::Human).unwrap();
+    assert!(
+        matches!(s.engine.cell("tests").unwrap().state, CellState::Error(_)),
+        "{:?}",
+        s.engine.cell("tests").unwrap().state
+    );
+    // A formula recomputes when its inputs change, so it isn't reported at once...
+    let outs = call(
+        &mut s,
+        0,
+        2,
+        "await_cell",
+        json!({"name": "tests", "predicate": "== 'ok'", "timeout_ms": 80}),
+    );
+    assert!(outs.is_empty());
+    // ...but the timeout carries its error.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let r = payload(&s.tick().unwrap()[0]);
+    assert_eq!(r["satisfied"], false, "{r}");
+    assert_eq!(r["state"], "error", "{r}");
+    assert!(r["error"].is_string(), "{r}");
+}
+
+#[tokio::test]
+async fn a_fill_type_or_run_that_stops_short_of_the_headers_says_so() {
+    let (_d, mut s) = server();
+    init(&mut s, 0, "driver");
+    for (n, v) in [
+        ("A1", "doc"),
+        ("B1", "Q1"),
+        ("C1", "Q2"),
+        ("D1", "Q3"),
+        ("E1", "Q4"),
+        ("G1", "Q6"),
+        ("A2", "a.md"),
+        ("A3", "b.md"),
+    ] {
+        s.engine.set(n, v, Actor::Cli).unwrap();
+    }
+    s.engine
+        .set("B2", "= concat({$A2}, '|', {B$1})", Actor::Cli)
+        .unwrap();
+    // The fill covers B:C; D, E and G have headers and nothing under them.
+    let outs = call(
+        &mut s,
+        0,
+        2,
+        "fill_range",
+        json!({"from": "B2", "to": "C3"}),
+    );
+    let r = payload(&outs[0]);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["block"], "B2:C3");
+    assert_eq!(
+        r["note"],
+        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+    );
+    // Typing or running the same short block says the same.
+    let outs = call(
+        &mut s,
+        0,
+        3,
+        "set_answer_type",
+        json!({"range": "B2:C3", "kind": "text"}),
+    );
+    assert_eq!(
+        payload(&outs[0])["note"],
+        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+    );
+    let outs = call(&mut s, 0, 4, "run_range", json!({"from": "B2", "to": "C3"}));
+    assert_eq!(
+        payload(&outs[0])["note"],
+        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+    );
+    // Filled through E, only G is left.
+    let outs = call(
+        &mut s,
+        0,
+        5,
+        "fill_range",
+        json!({"from": "B2", "to": "E3", "direction": "right"}),
+    );
+    assert_eq!(
+        payload(&outs[0])["note"],
+        "row 1 has headers through G1; G2:G3 has no formula"
+    );
+    // A block that reaches the last header carries no note.
+    let outs = call(
+        &mut s,
+        0,
+        6,
+        "fill_range",
+        json!({"from": "B2", "to": "G3", "direction": "right"}),
+    );
+    let r = payload(&outs[0]);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r.get("note").is_none(), "{r}");
+    let outs = call(&mut s, 0, 7, "run_range", json!({"from": "B2", "to": "G3"}));
+    assert!(payload(&outs[0]).get("note").is_none());
+}

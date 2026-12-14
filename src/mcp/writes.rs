@@ -90,6 +90,11 @@ impl Server {
         if targets.len() != 1 || targets[0] != name {
             out["applied_to"] = json!(targets);
         }
+        if answer_type.is_some() && args["range"].is_string() {
+            if let Some(note) = self.reach_note(&targets) {
+                out["note"] = json!(note);
+            }
+        }
         Ok(out)
     }
 

@@ -17,6 +17,8 @@
 
 `{value, changed, satisfied}`. `satisfied: false` means the timeout passed first; call again to keep waiting.
 
+On a cell in error the result adds `state: "error"` and `error: "<message>"`. An `@` agent cell in error (its answer rejected by its answer type, say: `answer doesn't fit its answer type: expected Yes or No, got "11872.40"`) returns that at once, and a wait already running on it ends when its run fails, since it runs only when triggered and the wait could only time out. Other cells in error (a formula) keep waiting, and the timeout carries the error.
+
 ## Flow
 
 1. An already-satisfied predicate returns at once.

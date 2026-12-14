@@ -77,7 +77,7 @@ pub(super) fn tool_list() -> Value {
              "quote": string("the supporting passage, verbatim"),
              "where": string("optional locator for people: a section, clause, or page")},
              "required": ["name"]})),
-        ("get_range", "Read many cells in one call: a 2-D block between two A1 corners (from, to; returns [[value]]), or any cells by name (names: [...]; returns {name: value}), named cells like plan_1 included. Every cell read is registered for changed_inputs.",
+        ("get_range", "Read many cells in one call: a 2-D block between two A1 corners (from, to; returns [[value]], or {values: [[value]], errors: {cell: message}} when a cell in the block is in error), or any cells by name (names: [...]; returns {name: value}), named cells like plan_1 included. Every cell read is registered for changed_inputs.",
          json!({"type": "object", "properties": {"from": string("one corner, e.g. A1"), "to": string("the other corner, e.g. C10"), "names": {"type": "array", "items": {"type": "string"}, "description": "cells by name, named or A1, instead of from/to"}}})),
         ("set_range", "Write many cells in one call and one recompute pass, each routed like set_cell: a 2-D block from an A1 anchor (from, values: [[content]]), or any cells by name (cells: {name: content}), named cells like plan_1 and plan_1_status included. Prefer it over many set_cell calls when filling a column or laying out a plan. cites mirrors the shape you used: [[{file, quote, where} or null]] for a block, {name: cite} for cells. Cells with an answer type refuse answers that don't fit; the error names them. if_unchanged works as on set_cell.",
          json!({"type": "object", "properties": {
@@ -115,7 +115,7 @@ pub(super) fn tool_list() -> Value {
          json!({"type": "object", "properties": {"name": string("cell name"), "value": string("value")}, "required": ["name", "value"]})),
         ("history", "A cell's value history, oldest first.",
          json!({"type": "object", "properties": {"name": string("cell name"), "limit": {"type": "integer"}}, "required": ["name"]})),
-        ("await_cell", "Block until the cell satisfies a predicate (e.g. \"!= ''\", \"== true\", \"> 0.9\") or, with no predicate, until it changes. Returns within timeout_ms (default 45s, at most 50s) with satisfied=false if not yet met; call again until satisfied.",
+        ("await_cell", "Block until the cell satisfies a predicate (e.g. \"!= ''\", \"== true\", \"> 0.9\") or, with no predicate, until it changes. Returns within timeout_ms (default 45s, at most 50s) with satisfied=false if not yet met; call again until satisfied. An @ agent cell whose run failed (its answer rejected by its answer type, say) returns at once with satisfied=false and its error: fix the cell and re-run it rather than waiting.",
          json!({"type": "object", "properties": {
              "name": string("cell name"),
              "predicate": string("comparison applied to the cell's value"),
