@@ -2222,7 +2222,7 @@ async fn a_fill_type_or_run_that_stops_short_of_the_headers_says_so() {
     assert_eq!(r["block"], "B2:C3");
     assert_eq!(
         r["note"],
-        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+        "row 1 has headers through G1; D2:E3, G2:G3 are empty"
     );
     // Typing or running the same short block says the same.
     let outs = call(
@@ -2234,12 +2234,12 @@ async fn a_fill_type_or_run_that_stops_short_of_the_headers_says_so() {
     );
     assert_eq!(
         payload(&outs[0])["note"],
-        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+        "row 1 has headers through G1; D2:E3, G2:G3 are empty"
     );
     let outs = call(&mut s, 0, 4, "run_range", json!({"from": "B2", "to": "C3"}));
     assert_eq!(
         payload(&outs[0])["note"],
-        "row 1 has headers through G1; D2:E3, G2:G3 have no formula"
+        "row 1 has headers through G1; D2:E3, G2:G3 are empty"
     );
     // Filled through E, only G is left.
     let outs = call(
@@ -2251,7 +2251,7 @@ async fn a_fill_type_or_run_that_stops_short_of_the_headers_says_so() {
     );
     assert_eq!(
         payload(&outs[0])["note"],
-        "row 1 has headers through G1; G2:G3 has no formula"
+        "row 1 has headers through G1; G2:G3 is empty"
     );
     // A block that reaches the last header carries no note.
     let outs = call(
@@ -2265,5 +2265,64 @@ async fn a_fill_type_or_run_that_stops_short_of_the_headers_says_so() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(r.get("note").is_none(), "{r}");
     let outs = call(&mut s, 0, 7, "run_range", json!({"from": "B2", "to": "G3"}));
+    assert!(payload(&outs[0]).get("note").is_none());
+}
+
+#[tokio::test]
+async fn hand_typed_columns_and_blocks_further_down_get_no_header_note() {
+    let (_d, mut s) = server();
+    init(&mut s, 0, "driver");
+    for (n, v) in [
+        ("A1", "doc"),
+        ("B1", "Summary"),
+        ("C1", "Owner"),
+        ("D1", "Notes"),
+        ("E1", "Risk"),
+        ("A2", "a.md"),
+        ("A3", "b.md"),
+        ("A4", "c.md"),
+        ("C2", "Ann"),
+        ("C3", "Bo"),
+        ("C4", "Cy"),
+        ("D3", "typed by hand"),
+    ] {
+        s.engine.set(n, v, Actor::Cli).unwrap();
+    }
+    s.engine
+        .set("B2", "= concat({$A2}, '!')", Actor::Cli)
+        .unwrap();
+    // Owner and Notes hold typed data, even in one row only; Risk is empty.
+    let outs = call(
+        &mut s,
+        0,
+        2,
+        "fill_range",
+        json!({"from": "B2", "to": "B4"}),
+    );
+    assert_eq!(
+        payload(&outs[0])["note"],
+        "row 1 has headers through E1; E2:E4 is empty"
+    );
+    // A block that starts below row 2 has data above it, not headers.
+    for (n, tool) in ["fill_range", "run_range"].into_iter().enumerate() {
+        let outs = call(
+            &mut s,
+            0,
+            3 + n as u64,
+            tool,
+            json!({"from": "B3", "to": "B4"}),
+        );
+        let r = payload(&outs[0]);
+        assert!(r.get("note").is_none(), "{tool}: {r}");
+    }
+    // With nothing empty to the right, the row-2 block is quiet too.
+    s.engine.set("E2", "low", Actor::Cli).unwrap();
+    let outs = call(
+        &mut s,
+        0,
+        5,
+        "fill_range",
+        json!({"from": "B2", "to": "B4"}),
+    );
     assert!(payload(&outs[0]).get("note").is_none());
 }

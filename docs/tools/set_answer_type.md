@@ -18,7 +18,7 @@
 
 ## Output
 
-`{"ok": true}`, plus `applied_to: [names]` when the answer type went somewhere other than `name`: the cells of a `range`, or the agent cells under a header. With a `range`, `note` as on `fill_range` when header columns right of it hold no formula.
+`{"ok": true}`, plus `applied_to: [names]` when the answer type went somewhere other than `name`: the cells of a `range`, or the agent cells under a header. With a `range`, `note` as on `fill_range` when header columns right of it are empty.
 
 ## Flow
 

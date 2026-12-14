@@ -47,19 +47,22 @@ impl Server {
         Ok(out)
     }
 
-    /// When the header row above a block runs on past its right edge, name the
-    /// header columns there whose rows in the block hold no formula: a fill, a
-    /// run or an answer type that stopped short of the table.
+    /// When a block sits right under the header row and the headers run on past
+    /// its right edge, name the header columns there that are empty in the
+    /// block's rows: a fill, a run or an answer type that stopped short of the
+    /// table. A column with anything typed in it is someone's data, and a block
+    /// further down has a data row above it, so neither is reported.
     pub(super) fn reach_note(&self, block: &[String]) -> Option<String> {
         let coords: Vec<_> = block.iter().filter_map(|n| cell_coord(n)).collect();
         let sheet = coords.first()?.0;
         let right = coords.iter().map(|c| c.1).max()?;
-        let top = coords.iter().map(|c| c.2).min()?.max(2);
+        let first = coords.iter().map(|c| c.2).min()?;
         let bottom = coords.iter().map(|c| c.2).max()?;
-        if bottom < top {
+        // Only row 1 is known to be headers.
+        let (header, top) = (1, 2);
+        if first > top || bottom < top {
             return None;
         }
-        let header = top - 1;
         let mut headers: Vec<u32> = self
             .engine
             .all_cells()
@@ -77,7 +80,7 @@ impl Server {
                 !(top..=bottom).any(|row| {
                     self.engine
                         .cell(&on_sheet(sheet, &a1_name(col, row)))
-                        .is_some_and(|c| c.source.is_some())
+                        .is_some_and(|c| c.source.is_some() || !c.value.trim().is_empty())
                 })
             })
             .collect();
@@ -102,10 +105,10 @@ impl Server {
             })
             .collect();
         Some(format!(
-            "row {header} has headers through {}; {} {} no formula",
+            "row {header} has headers through {}; {} {} empty",
             on_sheet(sheet, &a1_name(last, header)),
             spans.join(", "),
-            if bare.len() > 1 { "have" } else { "has" }
+            if bare.len() > 1 { "are" } else { "is" }
         ))
     }
 
