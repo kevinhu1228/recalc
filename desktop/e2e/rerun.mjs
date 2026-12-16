@@ -2,6 +2,7 @@
 // changed, Put Back, Done, Undo, Review, verified cells, and Adopt. Free.
 // `cargo build -p recalc-desktop`, then `node rerun.mjs`.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { board, cell, open, until } from "./lib.mjs";
@@ -28,6 +29,8 @@ writeFileSync(join(dir, ".recalc/config.toml"), `[agents]
 standin = "sleep 0.2; cat ans/$RECALC_AGENT"
 shown = "printf %s {task} | grep -c Recorded; true"
 count = "echo x >> n.txt; wc -l < n.txt"
+slow = "sleep 1; echo same"
+broken = "test -f fixed && echo same"
 `);
 const says = (n, text) => writeFileSync(join(dir, "ans", n), text);
 const docs = ["acme.md", "birch.md", "cedar.md"];
@@ -216,6 +219,56 @@ await check("changes on other sheets are listed under their own sheet, and Next 
   await until(async () => (await get("Three!B2")).before?.restored, { what: "the third sheet's answer to go back" });
   assert.equal((await get("Two!B2")).before.restored, undefined);
   await app.shot("rerun-sheets");
+});
+
+await check("a re-run finished while you're in another app sends one notification that says what happened", async () => {
+  const sent = [];
+  await page.route("**/invoke", (route) => {
+    const { cmd, args } = JSON.parse(route.request().postData() ?? "{}");
+    if (cmd === "notify") sent.push(`${args.title}: ${args.body}`);
+    return route.continue();
+  });
+  const away = (yes) => page.evaluate((v) => { document.hasFocus = () => !v; }, yes);
+  writeFileSync(join(dir, "fixed"), "");
+  for (const n of ["J2", "J3", "J4"]) await set(n, "@slow('x')");
+  await set("J5", "@broken('x')");
+  const J = ["J2", "J3", "J4", "J5"];
+  await app.call("run_selection", { names: J });
+  await idle();
+  await app.menu("cell.accept_changes");
+  await page.waitForTimeout(10500); // past the gap between notifications
+  sent.length = 0;
+  const run = async (names, mid = async () => {}) => {
+    sent.length = 0;
+    await app.call("run_selection", { names, all: true });
+    await mid();
+    await idle();
+    await page.waitForTimeout(10500);
+    return [...sent];
+  };
+  const got = {};
+  await away(false);
+  got.focused = await run(J);
+  await away(true);
+  got.same = await run(J);
+  got.stopped = await run(["J2", "J3"], async () => { await page.waitForTimeout(300); for (const n of ["J2", "J3"]) await app.call("stop", { name: n }).catch((e) => console.log(String(e))); });
+  says("B2", "Fourth.");
+  got.changed = await run(["B2", "J2"]);
+  got.leftover = await run(["J2", "J3"]);
+  await app.menu("cell.accept_changes");
+  execFileSync("rm", [join(dir, "fixed")]);
+  got.failed = await run(["J2", "J5"]);
+  if (process.env.DEBUG) console.log(got);
+  assert.deepEqual(got, {
+    focused: [],
+    same: ["The run is done: No answers changed"],
+    stopped: [],
+    changed: ["The run is done: 1 answer changed, 1 the same"],
+    leftover: ["The run is done: No answers changed"],
+    failed: ["The run is done: No answers changed, 1 the same, 1 failed"],
+  });
+  await away(false);
+  await page.unroute("**/invoke");
 });
 
 await check("nothing went wrong in the window", async () => assert.deepEqual(app.errors, []));

@@ -11,6 +11,7 @@ impl Server {
             .unwrap_or(DEFAULT_BLOCK_MS)
             .min(MAX_BLOCK_MS);
         let initial = self.value_of(&name);
+        let rerun = self.rerunning(&name);
         if let Some(p) = &predicate {
             // A bare word is a cell reference; refuse one naming no cell. A braced
             // `{goal}` may name a cell not created yet.
@@ -28,7 +29,7 @@ impl Server {
                 )];
             }
             match expr::predicate(&name, p, &|dep| self.engine.formula_lookup(dep)) {
-                Ok(true) => {
+                Ok(true) if !rerun => {
                     let out = self.tool_out(
                         conn,
                         id,
@@ -36,7 +37,7 @@ impl Server {
                     );
                     return vec![out];
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(e) => return vec![self.tool_out(conn, id, Err(e))],
             }
         }
@@ -55,10 +56,31 @@ impl Server {
             conn,
             id,
             name,
-            Wait::Await { predicate, initial },
+            Wait::Await {
+                predicate,
+                initial,
+                rerun,
+            },
             Duration::from_millis(timeout),
         );
         Vec::new()
+    }
+
+    /// Whether a run of the cell is under way or queued.
+    pub(super) fn in_flight(&self, name: &str) -> bool {
+        use crate::model::CellState::{Computing, Queued};
+        self.engine
+            .cell(name)
+            .is_some_and(|c| matches!(c.state, Computing | Queued))
+    }
+
+    /// Whether an answered cell is being asked again, its last answer still showing.
+    fn rerunning(&self, name: &str) -> bool {
+        self.in_flight(name)
+            && self
+                .engine
+                .cell(name)
+                .is_some_and(|c| c.refreshing.is_some())
     }
 
     /// The error of an @ agent cell whose run failed, its answer rejected by
@@ -291,16 +313,23 @@ impl Server {
         let mut remaining = Vec::new();
         for waiter in std::mem::take(&mut self.waiters) {
             let done: Option<std::result::Result<Value, String>> = match &waiter.wait {
-                Wait::Await { predicate, initial } => {
+                Wait::Await {
+                    predicate,
+                    initial,
+                    rerun,
+                } => {
                     let value = self.value_of(&waiter.name);
+                    let running = self.rerunning(&waiter.name);
                     let met = match predicate {
+                        _ if running => false,
                         // The parse was validated when the waiter registered,
                         // so an error here is an eval error: not met yet.
                         Some(p) => {
                             expr::predicate(&waiter.name, p, &|dep| self.engine.formula_lookup(dep))
                                 .unwrap_or(false)
                         }
-                        None => value != *initial,
+                        // Asked again and the same is an outcome too.
+                        None => *rerun || value != *initial,
                     };
                     if met {
                         self.note_read(waiter.conn, &waiter.name);
@@ -328,6 +357,9 @@ impl Server {
                         {
                             out["state"] = json!("error");
                             out["error"] = json!(e);
+                        }
+                        if running {
+                            out["running"] = json!(true);
                         }
                         Some(Ok(out))
                     } else {

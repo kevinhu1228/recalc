@@ -77,6 +77,9 @@ enum Wait {
     Await {
         predicate: Option<String>,
         initial: String,
+        /// The cell was being asked again when the wait began: it still shows
+        /// its last answer, so nothing counts until that run ends.
+        rerun: bool,
     },
     Ask,
     Trigger,
@@ -302,6 +305,17 @@ impl Server {
                     for name in range_names(&args) {
                         self.note_read(conn, &name);
                     }
+                    let running: Vec<String> = range_names(&args)
+                        .into_iter()
+                        .filter(|n| self.in_flight(n))
+                        .collect();
+                    if !running.is_empty() {
+                        let more = json!({
+                            "still_running": running,
+                            "note": "what these show is from before this run; read them again once they finish",
+                        });
+                        return vec![self.tool_out_with(conn, id, r, Some(more))];
+                    }
                 }
                 r
             }
@@ -410,7 +424,7 @@ impl Server {
                         "up_to_date": ran.up_to_date,
                         "need_a_person": ran.need_confirm,
                         "hint": if again {
-                            "they run max_agents at a time, each after the cells it reads; once they land, get_range lists under changed each answer that differs from last time, with the old one. Report those; putting one back is the person's, in Needs You"
+                            "they run max_agents at a time, each after the cells it reads, and show their last answers until they finish: await_cell each, or call get_range until it has no still_running. Then it lists under changed each answer that differs from last time, with the old one. Report those; putting one back is the person's, in Needs You"
                         } else {
                             "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last"
                         },
@@ -540,9 +554,23 @@ impl Server {
         id: Value,
         result: std::result::Result<Value, String>,
     ) -> Outgoing {
+        self.tool_out_with(conn, id, result, None)
+    }
+
+    /// `tool_out`, with `more` as a block of its own after the result.
+    fn tool_out_with(
+        &mut self,
+        conn: u64,
+        id: Value,
+        result: std::result::Result<Value, String>,
+        more: Option<Value>,
+    ) -> Outgoing {
         let body = match result {
             Ok(v) => {
                 let mut content = vec![json!({"type": "text", "text": v.to_string()})];
+                if let Some(more) = more {
+                    content.push(json!({"type": "text", "text": more.to_string()}));
+                }
                 let changed = self.changed_inputs(conn);
                 if !changed.is_empty() {
                     content.push(json!({

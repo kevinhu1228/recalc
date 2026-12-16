@@ -257,17 +257,35 @@ const KIND_WORD: Record<NeedKind, string> = {
   change: "answers changed",
 };
 
-let wasRunning = false;
+/** The board whose re-run is under way, and what one that ended came to. */
+let runningOn: string | null = null;
+let runDone: string | null = null;
+
+/** Whether a re-run has just ended. Its changes, failures and suggestions make
+ * one piece of news, and so does finding nothing new. */
+function noteRunEnd(): boolean {
+  const was = runningOn;
+  runningOn = running() ? board.dir : null;
+  const outcomes = Object.values(board.refresh?.cells ?? {});
+  // Stopping all of it was the person's doing.
+  if (!was || runningOn || was !== board.dir || outcomes.every((o) => o === "stopped")) return false;
+  const n = outcomes.filter((o) => o === "changed").length;
+  runDone = outcomes.every((o) => o === "unchanged")
+    ? "No answers changed"
+    : [`${n || "No"} answer${n === 1 ? "" : "s"} changed`, others()].filter(Boolean).join(", ");
+  return true;
+}
+
+/** A failure or suggestion from the last re-run. */
+function inRerun(n: Need): boolean {
+  return (n.kind === "error" || n.kind === "suggest") && board.full(n.cell.name) in (board.refresh?.cells ?? {});
+}
 
 function noteNews() {
-  // A re-run that changed nothing leaves nothing to list, but whoever is
-  // waiting on it in another app still hears that it's done.
-  const ended = wasRunning && !running();
-  wasRunning = running() > 0;
-  if (ended && !changed().length && !Object.values(board.refresh?.cells ?? {}).some((o) => o === "failed" || o === "held") && getLayout().notify !== false && !document.hasFocus()) {
-    void api.notify("The run is done", "Every answer is the same").catch(() => {});
-  }
-  const now = needs().filter((n) => n.kind !== "change" || !running());
+  const ended = noteRunEnd();
+  // A re-run's failures and suggestions wait for its summary, which counts them.
+  const held = (n: Need) => !!runningOn && inRerun(n);
+  const now = needs().filter((n) => n.kind !== "change" && !held(n));
   const key = (n: Need) => `${n.kind}:${n.cell.name}:${n.since}`;
   const fresh = now.filter((n) => !announced.has(key(n)));
   for (const n of fresh) announced.add(key(n));
@@ -275,37 +293,39 @@ function noteNews() {
     primed = true;
     return;
   }
-  if (fresh.length === 0 || getLayout().notify === false || document.hasFocus()) return;
+  if (document.hasFocus()) runDone = null;
+  if ((fresh.length === 0 && !ended) || getLayout().notify === false || document.hasFocus()) return;
   waiting.push(...fresh);
   if (flushAt === null) flushAt = window.setTimeout(flushNews, Math.max(0, lastShown + NOTIFY_GAP_MS - Date.now()));
 }
 
 function flushNews() {
   flushAt = null;
-  const news = waiting;
+  const done = runDone;
+  runDone = null;
+  const first = waiting[0]?.cell ?? changed().find((c) => !c.before!.restored);
+  const news = waiting.filter((n) => !done || !inRerun(n));
   waiting = [];
-  if (news.length === 0 || document.hasFocus()) return;
-  const first = news[0];
-  const finished = news.every((n) => n.kind === "done");
-  const title = news.length === 1 && first.kind === "change"
+  if ((news.length === 0 && !done) || document.hasFocus()) return;
+  const title = done
     ? "The run is done"
-    : finished
-    ? news.length === 1
-      ? `${first.cell.name} finished`
-      : `${news.length} answers finished`
-    : news.length === 1
-      ? `${first.cell.name} needs you`
-      : `${news.length} things need you`;
-  const body =
-    news.length === 1
-      ? `${KIND_WORD[first.kind]}: ${firstLineOf(first.text)}`
+    : news.every((n) => n.kind === "done")
+      ? news.length === 1
+        ? `${news[0].cell.name} finished`
+        : `${news.length} answers finished`
+      : news.length === 1
+        ? `${news[0].cell.name} needs you`
+        : `${news.length} things need you`;
+  const list =
+    news.length === 1 && !done
+      ? `${KIND_WORD[news[0].kind]}: ${firstLineOf(news[0].text)}`
       : news
           .slice(0, 3)
           .map((n) => `${n.cell.name} ${KIND_WORD[n.kind]}`)
-          .join(" · ") + (news.length > 3 ? " …" : "");
-  named = first.cell.name;
+          .join(" \u00b7 ") + (news.length > 3 ? " \u2026" : "");
+  named = first?.name ?? null;
   lastShown = Date.now();
-  void api.notify(title, body).catch(() => {});
+  void api.notify(title, [done, list].filter(Boolean).join(" \u00b7 ")).catch(() => {});
 }
 
 window.addEventListener("focus", () => {

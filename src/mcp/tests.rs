@@ -536,6 +536,29 @@ async fn a_re_run_reports_each_changed_answer_with_the_old_one() {
     let out = payload(&outs[0]);
     assert_eq!(out["queued"], json!(["B2", "B3", "B4"]), "{out}");
     assert_eq!(out["verified"]["cells"], json!(["B4"]), "{out}");
+    // Until they finish they show their last answers: reads say so, and a wait
+    // isn't met by one.
+    let outs = call(&mut s, 0, 40, "get_range", block.clone());
+    let msg: Value = serde_json::from_str(&outs[0].line).unwrap();
+    let second: Value =
+        serde_json::from_str(msg["result"]["content"][1]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(second["still_running"], json!(["B2", "B3", "B4"]));
+    let wait = |s: &mut Server, id: u64, args: Value| {
+        assert!(call(s, 0, id, "await_cell", args).is_empty());
+    };
+    wait(&mut s, 41, json!({"name": "B2", "predicate": "!= ''"}));
+    wait(&mut s, 42, json!({"name": "B3"}));
+    let mut waited = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while waited.len() < 2 {
+        assert!(Instant::now() < deadline, "the waits never ended");
+        waited.extend(s.tick().unwrap().iter().map(payload));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for (value, changed) in [("60 days", true), ("30 days", false)] {
+        let want = json!({"value": value, "changed": changed, "satisfied": true});
+        assert!(waited.contains(&want), "{waited:?}");
+    }
     land(&mut s).await;
     let outs = call(&mut s, 0, 5, "get_range", block);
     assert_eq!(
