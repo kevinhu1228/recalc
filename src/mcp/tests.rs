@@ -485,7 +485,7 @@ async fn run_range_queues_a_table_and_returns_at_once() {
 }
 
 #[tokio::test]
-async fn a_refresh_reports_each_changed_answer_with_the_old_one() {
+async fn a_re_run_reports_each_changed_answer_with_the_old_one() {
     let (d, mut s) = server_with_agents("[agents]\nstandin = \"cat $RECALC_AGENT\"\n");
     let says = |n: &str, text: &str| std::fs::write(d.path().join(n), text).unwrap();
     for n in ["B2", "B3", "B4"] {
@@ -531,7 +531,7 @@ async fn a_refresh_reports_each_changed_answer_with_the_old_one() {
         0,
         4,
         "run_range",
-        json!({"from": "B2", "to": "B4", "refresh": true}),
+        json!({"from": "B2", "to": "B4", "check": true}),
     );
     let out = payload(&outs[0]);
     assert_eq!(out["queued"], json!(["B2", "B3", "B4"]), "{out}");

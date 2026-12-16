@@ -3204,8 +3204,9 @@ async fn a_citation_backs_one_answer() {
     e.trigger("C1", Actor::Human).unwrap();
     assert!(e.cells["C1"].cite.is_none());
     e.drain().await.unwrap();
+    // The same answer keeps its passage; another answer doesn't inherit it.
     assert_eq!(value(&e, "C1"), "answered");
-    assert!(e.cells["C1"].cite.is_none());
+    assert_eq!(e.cells["C1"].cite.as_ref().unwrap().quote, "first run");
 }
 
 #[tokio::test]
@@ -4819,7 +4820,7 @@ fn says(dir: &tempfile::TempDir, cell: &str, answer: &str) {
 
 async fn refresh(e: &mut Engine, names: &[&str]) -> RunSelection {
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    let out = e.refresh_many(&names, Actor::Human);
+    let out = e.check_many(&names, Actor::Human);
     e.drain().await.unwrap();
     out
 }
@@ -4926,8 +4927,22 @@ async fn a_refresh_keeps_what_stands_and_sets_the_old_answer_beside_a_new_one() 
     let b3 = e.cell("B3").unwrap();
     assert_eq!((b3.value.as_str(), &b3.provenance), ("30 days", &first));
     assert_eq!(b3.cite.as_ref().unwrap().quote, "Notice is 30 days");
-    assert!(b3.before.is_none());
+    let other = b3.before.clone().unwrap();
+    assert_eq!((other.value.as_str(), other.restored), ("60 days", true));
     assert_eq!(value(&e, "sum"), "30 days/30 days");
+    // Until it's settled, the new answer can come back the same way.
+    e.put_back("B3", Actor::Human).unwrap();
+    assert_eq!(value(&e, "sum"), "30 days/60 days");
+    assert!(!e.cell("B3").unwrap().before.as_ref().unwrap().restored);
+    e.put_back("B3", Actor::Human).unwrap();
+    // Asked again after that, it's measured from the answer put back.
+    says(&dir, "B3", "90 days");
+    refresh(&mut e, &["B3"]).await;
+    let b3 = e.cell("B3").unwrap();
+    let before = b3.before.clone().unwrap();
+    assert_eq!((before.value.as_str(), before.restored), ("30 days", false));
+    e.keep_change("B3", Actor::Human).unwrap();
+    assert!(e.cell("B3").unwrap().before.is_none());
     assert!(e.put_back("B3", Actor::Human).is_err());
     assert!(e.keep_change("B2", Actor::Human).is_err());
 }
@@ -5031,7 +5046,7 @@ async fn a_run_that_fails_or_is_stopped_keeps_the_answer_and_its_passage() {
     std::fs::write(dir.path().join(".recalc/defs/B2"), "@slow('cap')").unwrap();
     e.store.set_state(&meta).unwrap();
     e.put(meta);
-    e.refresh_many(&["B2".to_string()], Actor::Human);
+    e.trigger("B2", Actor::Human).unwrap();
     assert_eq!(e.cell("B2").unwrap().state, CellState::Computing);
     assert!(e.cell("B2").unwrap().cite.is_none());
     e.stop("B2", Actor::Human).unwrap();
@@ -5046,6 +5061,7 @@ async fn a_run_that_fails_or_is_stopped_keeps_the_answer_and_its_passage() {
     c.state = CellState::Computing;
     c.refreshing = Some(crate::model::Refreshing {
         at: 1,
+        shown: true,
         cite: c.cite.take(),
     });
     e.store.set_state(&c).unwrap();
@@ -5079,7 +5095,7 @@ async fn a_refreshed_chain_answers_from_the_new_values() {
 }
 
 #[tokio::test]
-async fn only_a_refresh_hands_the_agent_its_last_answer() {
+async fn only_a_check_shows_the_agent_its_last_answer() {
     let (dir, mut e) = refresh_board();
     says(&dir, "B2", "30 days");
     e.set("B2", "@w('Notice?')", Actor::Cli).unwrap();
@@ -5088,12 +5104,41 @@ async fn only_a_refresh_hands_the_agent_its_last_answer() {
     assert!(!e
         .agent_task("B2", &call, false)
         .contains("Recorded answer:"));
-    e.cells.get_mut("B2").unwrap().refreshing =
-        Some(crate::model::Refreshing { at: 1, cite: None });
+    e.cells.get_mut("B2").unwrap().refreshing = Some(crate::model::Refreshing {
+        at: 1,
+        shown: true,
+        cite: None,
+    });
     assert!(e
         .agent_task("B2", &call, false)
         .contains("Recorded answer: 30 days"));
     assert!(!e.agent_task("B2", &call, true).contains("Recorded answer:"));
+    // A plain run is the prompt as written, though the answers are compared.
+    // So is a check when the question or its inputs have moved on.
+    for stale in [false, true] {
+        says(&dir, "B2", if stale { "90 days" } else { "60 days" });
+        let cell = e.cells.get_mut("B2").unwrap();
+        cell.refreshing = None;
+        if stale {
+            cell.state = CellState::Stale;
+            e.check_many(&["B2".to_string()], Actor::Human);
+        } else {
+            e.trigger("B2", Actor::Human).unwrap();
+        }
+        assert!(!e
+            .agent_task("B2", &call, false)
+            .contains("Recorded answer:"));
+        e.drain().await.unwrap();
+        assert_eq!(
+            e.cell("B2").unwrap().before.as_ref().unwrap().value,
+            "30 days"
+        );
+    }
+    e.check_many(&["B2".to_string()], Actor::Human);
+    assert!(e
+        .agent_task("B2", &call, false)
+        .contains("Recorded answer: 90 days"));
+    e.drain().await.unwrap();
     // A flag already asks for another look; "repeat it if right" would undercut it.
     e.cells.get_mut("B2").unwrap().mark = mark(crate::model::MarkKind::Flagged);
     let task = e.agent_task("B2", &call, false);
@@ -5128,7 +5173,7 @@ async fn an_agent_that_answers_its_own_cell_during_a_refresh_settles_it() {
             }
             std::fs::write(dir.path().join("wait"), "").unwrap();
             says(&dir, "B2", "I have updated the cell");
-            e.refresh_many(&["B2".to_string()], Actor::Human);
+            e.trigger("B2", Actor::Human).unwrap();
             // The agent's own `recalc mcp`, a second process on the board.
             let mut mcp = Engine::open(dir.path()).unwrap();
             assert!(!mcp.active);

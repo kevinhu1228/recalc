@@ -1,6 +1,6 @@
-//! Refresh: ask agents again with their last answer in hand, keep what still
-//! holds, and hold on to the old answer where it changed until a person has
-//! looked at both.
+//! Running an agent cell again: where its answer changes, the old one stays
+//! beside the new until a person is done with both. Checking for changes also
+//! shows the agent its last answer, so that what still holds stays put.
 
 use super::*;
 use crate::model::{Before, Refreshing, Suggestion};
@@ -46,55 +46,40 @@ pub struct AnswerState {
 const LAST_ANSWER_MAX: usize = 8000;
 
 impl Engine {
-    /// Ask the agent cells in `names` again, current or not, each with its last
-    /// answer to confirm or correct (see `last_answer_note`). `$` cells in the
-    /// block re-run too, first. Verified cells are asked, but what they say is
-    /// held as a suggestion. `!` actions, values and formulas are left alone.
-    pub fn refresh_many(&mut self, names: &[String], by: Actor) -> RunSelection {
-        let mut out = RunSelection::default();
-        self.in_bulk = true;
-        for name in &self.in_dependency_order(names) {
-            let Some(mut cell) = self.current(name) else {
-                continue;
-            };
-            if !matches!(cell.kind, CellKind::Command | CellKind::AgentCall)
-                || matches!(
-                    cell.state,
-                    CellState::Computing | CellState::Queued | CellState::Awaiting
-                )
-            {
-                continue;
-            }
-            if self.needs_confirm(name) {
-                out.need_confirm.push(name.clone());
-                continue;
-            }
-            // A cell with no answer yet has nothing to compare: it just runs.
-            let asks = cell.kind == CellKind::AgentCall && !cell.value.is_empty();
-            if asks {
-                cell.refreshing = Some(Refreshing {
-                    at: now_ms(),
-                    cite: cell.cite.clone(),
-                });
-                self.put(cell);
-            }
-            match self.trigger(name, by.clone()) {
-                Ok(()) => {
-                    if asks {
-                        self.tally(name, Outcome::Running);
-                    }
-                    out.ran.push(name.clone());
-                }
-                Err(e) => {
-                    if let Some(cell) = self.cells.get_mut(name) {
-                        cell.refreshing = None;
-                    }
-                    self.log(format!("{name}: {e}"));
-                }
-            }
-        }
-        self.in_bulk = false;
+    /// Check the answers in `names` for changes: each agent is shown its last
+    /// answer, to repeat if it still holds or correct if not. A plain run
+    /// rewords most answers that haven't changed; this doesn't, at the price
+    /// of leaning towards what's there. Verified cells are asked too, and what
+    /// they say is held as a suggestion. A stale cell's question or inputs have
+    /// moved, so its old answer isn't shown: it just runs.
+    pub fn check_many(&mut self, names: &[String], by: Actor) -> RunSelection {
+        self.checking = true;
+        let out = self.trigger_many(names, by, true);
+        self.checking = false;
         out
+    }
+
+    /// An agent cell with an answer is about to run again: mark it, so what it
+    /// says is compared with that answer (see `settle`). One with no answer has
+    /// nothing to compare and just runs.
+    pub(super) fn begin_refresh(&mut self, name: &str) {
+        let checking = self.checking;
+        let Some(cell) = self.cells.get_mut(name) else {
+            return;
+        };
+        if cell.kind != CellKind::AgentCall || cell.value.is_empty() {
+            return;
+        }
+        cell.refreshing = Some(Refreshing {
+            at: now_ms(),
+            shown: checking && cell.state == CellState::Ok,
+            // Out of the queue, it was marked already.
+            cite: cell
+                .cite
+                .clone()
+                .or(cell.refreshing.take().and_then(|r| r.cite)),
+        });
+        self.tally(name, Outcome::Running);
     }
 
     /// The last refresh, or None if there's been none since the board opened.
@@ -125,11 +110,12 @@ impl Engine {
         }
     }
 
-    /// What a refresh adds to the prompt. Without it, agents reword most
-    /// answers that haven't changed and the review is noise.
+    /// What checking for changes adds to the prompt.
     pub(super) fn last_answer_note(&self, name: &str) -> Option<String> {
         let cell = self.cells.get(name)?;
-        cell.refreshing.as_ref()?;
+        if !cell.refreshing.as_ref()?.shown {
+            return None;
+        }
         // A flag already quotes the answer and asks for another look.
         let flagged = cell
             .mark
@@ -139,7 +125,7 @@ impl Engine {
             return None;
         }
         Some(format!(
-            "\n\nThe answer recorded last time is below. What it rests on may have changed since. Work the answer out again first, then compare. If every fact and conclusion in the recorded answer still holds and it answers the question, reply with it copied exactly, character for character: better wording, another order or extra detail is not a reason to change it. If something in it is now wrong, or something the question asks for is missing, reply with the corrected answer, changing only what has to change. Reply as if answering for the first time: never mention the recorded answer or what changed.\n\nRecorded answer: {}",
+            "\n\nThe answer recorded last time is below. What it rests on may have changed since. Work the answer out again first, then compare. If every fact and conclusion in the recorded answer still holds and it answers the question, reply with it copied exactly, character for character: better wording, another order or extra detail is not a reason to change it. If something in it is now wrong, or something the question asks for is missing, reply with the corrected answer, changing only what has to change. Reply as if answering for the first time: never mention the recorded answer or what changed. If you are asked to do something rather than to answer, do it again now and report what you did this time.\n\nRecorded answer: {}",
             cell.value
         ))
     }
@@ -177,9 +163,10 @@ impl Engine {
             value: std::mem::replace(&mut cell.value, answer),
             cite: asked.cite,
             provenance: std::mem::replace(&mut cell.provenance, Provenance::now(by)),
+            restored: false,
         };
-        // A change still waiting for review stays measured from its start.
-        let first = cell.before.take().unwrap_or(old);
+        // A change nobody has looked at yet stays measured from its start.
+        let first = cell.before.take().filter(|b| !b.restored).unwrap_or(old);
         if same_answer(&first.value, &cell.value) {
             cell.value = first.value;
             return Outcome::Unchanged;
@@ -250,20 +237,26 @@ impl Engine {
         Ok(())
     }
 
-    /// Turn down a refreshed answer: the old value, passage and author return,
-    /// and what reads the cell follows, as for any write.
+    /// Turn down a new answer: the old value, passage and author return, and
+    /// what reads the cell follows, as for any write. The new one is kept
+    /// beside it, so doing this again returns to it.
     pub fn put_back(&mut self, name: &str, by: Actor) -> Result<()> {
         let (mut cell, before) = self.under_review(name)?;
-        cell.value = before.value;
+        let restored = !before.restored;
+        cell.before = Some(Before {
+            value: std::mem::replace(&mut cell.value, before.value),
+            cite: cell.cite.take(),
+            provenance: std::mem::replace(&mut cell.provenance, before.provenance),
+            restored,
+        });
         cell.cite = self.recheck(before.cite);
-        cell.provenance = before.provenance;
-        cell.before = None;
         if matches!(cell.state, CellState::Error(_)) {
             cell.state = CellState::Ok;
         }
         self.store.update(&cell)?;
         self.put(cell);
-        self.log_as(&by, format!("put back the old answer in {name}"));
+        let which = if restored { "old" } else { "new" };
+        self.log_as(&by, format!("put back the {which} answer in {name}"));
         let dependents = self.dependents_of(name);
         self.recompute(dependents)
     }
@@ -320,6 +313,14 @@ impl Engine {
     }
 
     /// A cell's answer as it stands, to come back to with `set_answer_state`.
+    /// Whether the cell still holds the answer `state` describes: a newer one
+    /// isn't undo's to replace.
+    pub fn still_holds(&self, name: &str, state: &AnswerState) -> bool {
+        self.cells
+            .get(name)
+            .is_some_and(|c| c.value == state.value && c.source == state.source)
+    }
+
     pub fn answer_state(&self, name: &str) -> Option<AnswerState> {
         self.cells.get(name).map(|c| AnswerState {
             source: c.source.clone(),

@@ -390,24 +390,27 @@ impl Server {
                 if names.is_empty() {
                     Err("run_range needs from and to, e.g. B2 and L6".to_string())
                 } else {
-                    let refresh = args["refresh"].as_bool().unwrap_or(false);
                     let all = args["all"].as_bool().unwrap_or(false);
-                    let ran = if refresh {
-                        self.engine.refresh_many(&names, by)
+                    let ran = if args["check"].as_bool().unwrap_or(false) {
+                        self.engine.check_many(&names, by)
                     } else {
                         self.engine.trigger_many(&names, by, all)
                     };
                     let verified: Vec<&String> = ran
                         .ran
                         .iter()
-                        .filter(|n| refresh && self.engine.cell(n).is_some_and(|c| c.verified()))
+                        .filter(|n| self.engine.cell(n).is_some_and(|c| c.verified()))
                         .collect();
+                    let again = ran
+                        .ran
+                        .iter()
+                        .any(|n| self.engine.cell(n).is_some_and(|c| c.refreshing.is_some()));
                     let mut out = json!({
                         "queued": ran.ran,
                         "up_to_date": ran.up_to_date,
                         "need_a_person": ran.need_confirm,
-                        "hint": if refresh {
-                            "they run max_agents at a time; once they land, get_range lists under changed each answer that differs, with the old one. Report those; keeping or putting back is the person's, in Needs You"
+                        "hint": if again {
+                            "they run max_agents at a time, each after the cells it reads; once they land, get_range lists under changed each answer that differs from last time, with the old one. Report those; putting one back is the person's, in Needs You"
                         } else {
                             "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last"
                         },

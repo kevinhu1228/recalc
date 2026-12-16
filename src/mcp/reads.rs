@@ -116,7 +116,7 @@ pub(super) fn get_range(engine: &Engine, args: &Value) -> std::result::Result<Va
     let mut rows = Vec::new();
     // A cell in error shows its last value, often blank; the error says why.
     let mut errors = serde_json::Map::new();
-    // Answers a refresh changed that no person has decided on: the old ones.
+    // Answers that changed when run again, until the person is done with them: the old ones.
     let mut changed = serde_json::Map::new();
     for r in lo_r..=hi_r {
         let mut row = Vec::new();
@@ -126,7 +126,7 @@ pub(super) fn get_range(engine: &Engine, args: &Value) -> std::result::Result<Va
             if let Some(CellState::Error(e)) = cell.map(|c| &c.state) {
                 errors.insert(name.clone(), json!(e));
             }
-            if let Some(before) = cell.and_then(|c| c.before.as_ref()) {
+            if let Some(before) = cell.and_then(|c| c.before.as_ref()).filter(|b| !b.restored) {
                 changed.insert(name, json!({"was": before.value}));
             }
             row.push(cell.map(|c| c.value.clone()).unwrap_or_default());

@@ -1,4 +1,4 @@
-// Answers a refresh changed: the old one beside the new one, to keep or put back.
+// Answers that changed when run again: what changed, and the old one to put back.
 
 import * as api from "./tauri.js";
 import { a1Coord } from "./a1.js";
@@ -47,58 +47,78 @@ export function wordDiff(was: string, now: string): Piece[] | null {
   return shared * 2 < Math.max(words(a), words(b)) ? null : out;
 }
 
-/** Cells holding a change nobody has decided on, in reading order. */
+/** A cell's sheet (null for the first) and place on it; null for a named cell. */
+export function placeOf(name: string): { sheet: string | null; col: number; row: number } | null {
+  const full = board.full(name);
+  const bang = full.lastIndexOf("!");
+  const co = a1Coord(full.slice(bang + 1));
+  return co && { sheet: bang < 0 ? null : full.slice(0, bang), col: co[0], row: co[1] };
+}
+
+/** Answers that changed when run again and aren't settled: sheet by sheet, down
+ * each column, then named cells. Includes ones put back (`before.restored`). */
 export function changed(): Cell[] {
-  const at = (c: Cell) => {
-    const co = a1Coord(c.name);
-    return co ? co[1] * 100_000 + co[0] : -1;
+  const at = (c: Cell): [number, number, number] => {
+    const p = placeOf(c.name);
+    return p ? [p.sheet === null ? 0 : 1 + board.sheets.others.indexOf(p.sheet), p.col, p.row] : [Infinity, 0, 0];
   };
   return board
     .everywhere()
     .filter((c) => c.before && !c.refreshing)
-    .sort((x, y) => at(x) - at(y));
+    .map((c) => ({ c, k: at(c) }))
+    .sort((x, y) => (x.k[0] === y.k[0] ? 0 : x.k[0] - y.k[0]) || x.k[1] - y.k[1] || x.k[2] - y.k[2] || x.c.name.localeCompare(y.c.name))
+    .map((x) => x.c);
 }
 
-export interface Counts {
-  running: number;
-  unchanged: number;
-  changed: number;
-  held: number;
-  failed: number;
-  stopped: number;
+const flat = (s?: string) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The change in a few words: what the answers share at each end is dropped,
+ * so "It renews ... 30 days before" gives "30 days" and "90 days". */
+export function gist(was: string, now: string): [string, string] {
+  const a = was.trim().split(/\s+/);
+  const b = now.trim().split(/\s+/);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  // A lone number or word reads better with the one after it.
+  const cut = (w: string[]) => {
+    const stop = w.length - end;
+    return w.slice(start, stop - start <= 2 && end > 0 ? stop + 1 : stop).join(" ").replace(/[\s.,;:'\u2019]+$/, "");
+  };
+  return [cut(a) || "(nothing)", cut(b) || "(nothing)"];
 }
 
-export function counts(): Counts | null {
-  if (!board.refresh) return null;
-  const c: Counts = { running: 0, unchanged: 0, changed: 0, held: 0, failed: 0, stopped: 0 };
-  for (const o of Object.values(board.refresh.cells)) c[o]++;
-  return c;
+/** Whether a re-run is under way, and how many cells it has to go. */
+export function running(): number {
+  return Object.values(board.refresh?.cells ?? {}).filter((o) => o === "running").length;
 }
 
-/** "3 changed, 47 unchanged, 1 failed". What's changed is counted on the board,
- * so it falls as changes are decided. */
-export function summary(): string {
-  const c = counts();
-  const open = changed().length;
+/** "17 unchanged, 1 failed": the rest of the last re-run. */
+export function others(): string {
+  const n: Record<string, number> = {};
+  for (const o of Object.values(board.refresh?.cells ?? {})) n[o] = (n[o] ?? 0) + 1;
   const bits: string[] = [];
-  if (open) bits.push(`${open} changed`);
-  if (c?.held) bits.push(`${c.held} suggested for verified cells`);
-  if (c?.unchanged) bits.push(`${c.unchanged} unchanged`);
-  if (c?.failed) bits.push(`${c.failed} failed`);
-  if (c?.stopped) bits.push(`${c.stopped} stopped`);
-  if (c?.running) bits.push(`${c.running} to go`);
+  if (n.held) bits.push(`${n.held} suggested`);
+  if (n.unchanged) bits.push(`${n.unchanged} the same`);
+  if (n.failed) bits.push(`${n.failed} failed`);
+  if (n.stopped) bits.push(`${n.stopped} stopped`);
   return bits.join(", ");
 }
 
-/** Old and new, with the words that differ marked by strike and underline. */
+/** The other answer beside this one, words that differ marked, and the passages
+ * when they differ. */
 export function renderChange(cell: Cell): HTMLElement {
   const box = document.createElement("div");
   box.className = "change";
-  const was = cell.before!.value;
-  const pieces = wordDiff(was, cell.value);
+  const other = cell.before!;
+  if (other.restored) {
+    box.appendChild(text(other.value));
+    return box;
+  }
+  const pieces = wordDiff(other.value, cell.value);
   if (pieces) {
-    const line = document.createElement("div");
-    line.className = "change-text";
+    const line = text("");
     for (const p of pieces) {
       const el = document.createElement(p.kind === "old" ? "del" : p.kind === "new" ? "ins" : "span");
       el.textContent = p.text;
@@ -106,43 +126,44 @@ export function renderChange(cell: Cell): HTMLElement {
     }
     box.appendChild(line);
   } else {
-    box.append(side("Was", was), side("Now", cell.value));
+    box.append(pair([["Was", text(other.value)], ["Now", text(cell.value)]]));
   }
-  const old = cell.before!.cite ?? null;
-  if ((old?.quote.trim() ?? "") !== (cell.cite?.quote.trim() ?? "") || old?.file !== cell.cite?.file) {
-    if (old) box.appendChild(passage("Old passage", old));
-    box.appendChild(cell.cite ? passage("New passage", cell.cite) : note("The new answer cites no passage."));
+  if (flat(other.cite?.quote) !== flat(cell.cite?.quote)) {
+    box.append(pair([["Old passage", passage(other.cite)], ["New passage", passage(cell.cite)]]));
   }
   return box;
 }
 
-function side(label: string, text: string): HTMLElement {
-  const row = document.createElement("div");
-  row.className = "change-side";
-  const l = document.createElement("span");
-  l.className = "change-label";
-  l.textContent = label;
-  const t = document.createElement("span");
+function text(s: string): HTMLElement {
+  const t = document.createElement("div");
   t.className = "change-text";
-  t.textContent = text.trim() || "(empty)";
-  row.append(l, t);
+  t.textContent = s;
+  return t;
+}
+
+/** Two things side by side, or one above the other where it's narrow. */
+function pair(items: Array<[string, HTMLElement]>): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "change-pair";
+  for (const [label, el] of items) {
+    const side = document.createElement("div");
+    const l = document.createElement("div");
+    l.className = "change-label";
+    l.textContent = label;
+    side.append(l, el);
+    row.appendChild(side);
+  }
   return row;
 }
 
-function passage(label: string, c: Cite): HTMLElement {
-  const row = side(label, `“${c.quote.trim()}”`);
-  row.classList.add("change-passage");
-  row.title = c.where ? `${c.file}, ${c.where}` : c.file;
-  if (c.found === false) row.appendChild(note(`Not in ${c.file} now.`));
-  return row;
+function passage(c?: Cite | null): HTMLElement {
+  const el = text(c ? `\u201c${c.quote.trim()}\u201d` : "None cited");
+  el.classList.add("change-passage");
+  if (c) el.title = c.where ? `${c.file}, ${c.where}` : c.file;
+  return el;
 }
 
-function note(text: string): HTMLElement {
-  const n = document.createElement("div");
-  n.className = "change-note";
-  n.textContent = text;
-  return n;
-}
-
-export const keep = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), true);
-export const putBack = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), false);
+/** Be done with these: each answer stands as it is now. */
+export const accept = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), true);
+/** Put the old answer back, or having done that, return to the new one. */
+export const swap = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), false);

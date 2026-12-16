@@ -25,9 +25,10 @@ export interface ActionCtx {
   newCell(): void;
   runSelected(): void;
   runSelection(): void;
-  refreshAnswers(): void;
+  checkSelected(): void;
   nextChange(): void;
-  settleSelected(keep: boolean): void;
+  putBackSelected(): void;
+  acceptChanges(): void;
   driverAnswer(): void;
   /** The board's ! cells, for the palette: "Run normalize_dates". */
   boardScripts(): Array<{ label: string; note: string; run: () => void }>;
@@ -218,7 +219,7 @@ export function initActions(ctx: ActionCtx) {
       menu: "Cell",
       label: "Run Selection",
       shortcut: "⇧⌘↩",
-      title: "Run what's out of date in the selection: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped",
+      title: "Run what's out of date in the selection: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped; when all are current, run it twice to re-run them",
       enabled: anyRunnable,
       run: ctx.runSelection,
     },
@@ -240,12 +241,12 @@ export function initActions(ctx: ActionCtx) {
       run: ctx.runColumn,
     },
     {
-      id: "cell.refresh",
+      id: "cell.check",
       menu: "Cell",
-      label: "Refresh Answers…",
-      title: "Ask the agents again and see which answers changed. Each gets its last answer to confirm or correct; you keep the new one or put the old one back",
-      enabled: () => board.everywhere().some((c) => c.kind === "agent_call" && c.value !== ""),
-      run: ctx.refreshAnswers,
+      label: "Check for Changes",
+      title: "Ask whether the selected answers still hold, when what they rest on may have moved. Each agent sees its last answer, and repeats it or corrects it. For another try, use Run",
+      enabled: () => board.selectedNames().some((n) => board.get(n)?.kind === "agent_call" && board.get(n)?.value !== ""),
+      run: ctx.checkSelected,
     },
     {
       id: "cell.stop",
@@ -301,27 +302,26 @@ export function initActions(ctx: ActionCtx) {
       menu: "Cell",
       label: "Next Changed Answer",
       shortcut: "⌥⌘J",
-      title: "Jump to the next answer a refresh changed",
+      title: "Jump to the next answer that changed when it ran again",
       enabled: () => board.everywhere().some((c) => c.before),
       run: ctx.nextChange,
-    },
-    {
-      id: "cell.keep_change",
-      menu: "Cell",
-      label: "Keep New Answer",
-      shortcut: "⌥⌘K",
-      title: "Accept the answers a refresh changed in the selection",
-      enabled: anyChanged,
-      run: () => ctx.settleSelected(true),
     },
     {
       id: "cell.put_back",
       menu: "Cell",
       label: "Put Back Old Answer",
       shortcut: "⌥⌘B",
-      title: "Turn down the answers a refresh changed in the selection; the old answer and its passage return",
+      title: "Return the selected answers to what they were before they ran again, with their passages",
       enabled: anyChanged,
-      run: () => ctx.settleSelected(false),
+      run: ctx.putBackSelected,
+    },
+    {
+      id: "cell.accept_changes",
+      menu: "Cell",
+      label: "Accept All Changes",
+      title: "Be done comparing: every answer stands as it is now, and the marks and the list clear",
+      enabled: () => board.everywhere().some((c) => c.before),
+      run: ctx.acceptChanges,
     },
     {
       id: "cell.add_column",

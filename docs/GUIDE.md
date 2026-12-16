@@ -249,14 +249,18 @@ To go through many answers:
 - **The Inspector** counts answered, verified, flagged, running, and queued cells in a selection.
 - **The View menu** filters the sheet to flagged, unverified, errored, or running rows. Filter to This Value and Filter Column… narrow it to rows where a column holds a value you pick, and filters on several columns combine.
 
-**Refreshing a finished board.** When the documents or data have changed, select the answers (or nothing, for the whole sheet) and choose Cell → Refresh Answers…. Pick the question columns to ask again. Each agent looks again with its last answer in hand, and either confirms it or corrects it.
+**Running answers again.** There are two ways to ask again, and both keep the old answer beside a new one:
 
-- **What changed is listed in Needs You,** with the differing words marked, and the old and new passages when the citation moved. Changed cells carry a Δ in the grid.
-- **Keep** (⌥⌘K) accepts the new answer and **Put Back** (⌥⌘B) returns the old one with its passage. Next Changed Answer (⌥⌘J) moves through them, and Undo reopens a decision.
-- **New answers are in the cells straight away,** so formulas and agents that read them follow. Put Back makes them follow the old answer again.
-- **Verified cells are asked too, but not replaced.** A different answer waits as a suggestion.
+- **Run** (Run Again in the Inspector, or Run Selection twice) runs the prompt as written. Use it for another draft, another idea, or a second opinion. Verified cells are skipped.
+- **Check for Changes** (Run ▾, or the Inspector) asks whether answers still hold after files or data have changed. Each agent sees its last answer and repeats it or corrects it, so an answer that still holds stays word for word. An agent shown its last answer can lean towards it. If you've edited the prompt, or an input has changed, the cell just runs.
 
-An agent shown its last answer can agree with a mistake, so a refresh finds what changed; it isn't a second opinion. For that, use Run.
+Either way:
+
+- **A changed answer gets a dot,** and the new one is in the cell straight away, so formulas and agents that read it follow.
+- **Needs You lists what changed,** one line each, under its question. Select a line and the Inspector shows the old answer beside the new, with the old and new passages when the citation moved.
+- **New answers stand unless you put one back.** Put Back (⌥⌘B) returns the old answer and its passage, and its line stays so you can change your mind. **Done** accepts the rest and clears the list; Undo brings it back.
+- **Review** goes through them from the keyboard: J for the next, P to put back, V to verify. Next Changed Answer (⌥⌘J) does it one at a time.
+- **Check for Changes asks verified cells too, but doesn't replace them.** A different answer waits as a suggestion.
 
 **Editing an agent's cell.** recalc doesn't silently overwrite the agent's work. It asks what you meant: suggest the change to the agent, pin your value, or override once.
 

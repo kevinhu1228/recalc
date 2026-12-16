@@ -51,7 +51,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         set_mark,
         dismiss_suggestion,
         adopt_suggestion,
-        refresh_answers,
         settle_changes,
         sessions::set_driver,
         set_budget,
@@ -217,6 +216,11 @@ fn step(
     let Some(entry) = from.pop() else {
         return Ok(None);
     };
+    // The cell has been answered again since: nothing here is worth replacing
+    // that with, and keeping the step would block the ones under it.
+    let Some(entry) = without_newer(engine, entry) else {
+        return Err("The answer has changed since, so there's nothing to undo there".into());
+    };
     match apply_undo(engine, &entry) {
         Ok((inverse, touched)) => {
             to.push(inverse);
@@ -226,6 +230,24 @@ fn step(
             from.push(entry);
             Err(e)
         }
+    }
+}
+
+/// `entry` without decisions on answers that have been replaced since; None if
+/// that was all of it.
+fn without_newer(engine: &Engine, entry: Undo) -> Option<Undo> {
+    match entry {
+        Undo::Answer {
+            ref name, ref left, ..
+        } => engine.still_holds(name, left).then_some(entry),
+        Undo::Group(steps) => {
+            let kept: Vec<Undo> = steps
+                .into_iter()
+                .filter_map(|s| without_newer(engine, s))
+                .collect();
+            (!kept.is_empty()).then_some(Undo::Group(kept))
+        }
+        _ => Some(entry),
     }
 }
 
@@ -273,7 +295,7 @@ fn apply_undo(engine: &mut Engine, entry: &Undo) -> Result<(Undo, String), Strin
             done.map_err(|e| e.to_string())?;
             Ok((inverse, name.clone()))
         }
-        Undo::Answer { name, to } => {
+        Undo::Answer { name, to, .. } => {
             let now = engine
                 .answer_state(name)
                 .ok_or_else(|| format!("no such cell: {name}"))?;
@@ -283,6 +305,7 @@ fn apply_undo(engine: &mut Engine, entry: &Undo) -> Result<(Undo, String), Strin
             let inverse = Undo::Answer {
                 name: name.clone(),
                 to: Box::new(now),
+                left: to.clone(),
             };
             Ok((inverse, name.clone()))
         }
@@ -523,31 +546,22 @@ async fn run_selection(
     state: State<'_, Shared>,
     names: Vec<String>,
     all: Option<bool>,
+    check: Option<bool>,
 ) -> Result<Value, String> {
     let mut board = state.lock();
-    let out = board
-        .engine
-        .trigger_many(&names, Actor::Human, all.unwrap_or(false));
+    let out = if check.unwrap_or(false) {
+        board.engine.check_many(&names, Actor::Human)
+    } else {
+        board
+            .engine
+            .trigger_many(&names, Actor::Human, all.unwrap_or(false))
+    };
     board::emit_changes(&app, &mut board);
     Ok(json!({"ran": out.ran, "up_to_date": out.up_to_date, "need_confirm": out.need_confirm}))
 }
 
-/// Ask the agent cells in the selection again, each with its last answer; see
-/// `Engine::refresh_many`.
-#[tauri::command]
-async fn refresh_answers(
-    app: AppHandle,
-    state: State<'_, Shared>,
-    names: Vec<String>,
-) -> Result<Value, String> {
-    let mut board = state.lock();
-    let out = board.engine.refresh_many(&names, Actor::Human);
-    board::emit_changes(&app, &mut board);
-    Ok(json!({"ran": out.ran, "up_to_date": out.up_to_date, "need_confirm": out.need_confirm}))
-}
-
-/// Decide on answers a refresh changed: keep the new ones, or put the old ones
-/// back. One undo step for all of them.
+/// Settle answers that changed when run again: be done with them (`keep`), or
+/// swap each with the one beside it. One undo step for all of them.
 #[tauri::command]
 async fn settle_changes(
     app: AppHandle,
@@ -565,10 +579,11 @@ async fn settle_changes(
         } else {
             board.engine.put_back(&name, Actor::Human)
         };
-        match (done, was) {
-            (Ok(()), Some(was)) => steps.push(Undo::Answer {
+        match (done, was.zip(board.engine.answer_state(&name))) {
+            (Ok(()), Some((was, left))) => steps.push(Undo::Answer {
                 name,
                 to: Box::new(was),
+                left: Box::new(left),
             }),
             (Err(e), _) => failed = Some(e.to_string()),
             _ => {}
@@ -933,10 +948,12 @@ async fn adopt_suggestion(
         .map_err(|e| e.to_string())?;
     let kept = source.is_some()
         && board.engine.cell(&name).and_then(|c| c.source.as_ref()) == source.as_ref();
-    board.record([match was {
-        Some(was) if kept => Undo::Answer {
+    let left = board.engine.answer_state(&name);
+    board.record([match was.zip(left) {
+        Some((was, left)) if kept => Undo::Answer {
             name,
             to: Box::new(was),
+            left: Box::new(left),
         },
         _ => Undo::Edit {
             name,

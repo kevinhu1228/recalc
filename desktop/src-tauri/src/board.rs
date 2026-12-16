@@ -108,7 +108,12 @@ pub enum Undo {
     },
     /// Return an `@` cell's answer to how it stood, with the old answer it
     /// was being compared with: the inverse of a review decision.
-    Answer { name: String, to: Box<AnswerState> },
+    Answer {
+        name: String,
+        to: Box<AnswerState>,
+        /// What the decision left in the cell. A newer answer stays.
+        left: Box<AnswerState>,
+    },
     /// One command's steps, undone together. Applied last to first.
     Group(Vec<Undo>),
 }

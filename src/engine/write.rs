@@ -382,6 +382,10 @@ impl Engine {
         } else {
             cell.value = value.to_string();
             cell.provenance = Provenance::now(by);
+            // A new answer outside a run: it's news of its own, and what was
+            // turned down before isn't its alternative.
+            cell.before = cell.before.take().filter(|b| !b.restored);
+            self.untally(name);
         }
         cell.state = CellState::Ok;
         cell.provenance.note = note;

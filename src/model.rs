@@ -227,13 +227,16 @@ pub struct Suggestion {
     pub cite: Option<Cite>,
 }
 
-/// An answer as it was before a refresh changed it.
+/// The other answer to an agent cell run again: the one before it, or, once a
+/// person has put that back (`restored`), the new one they turned down.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Before {
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cite: Option<Cite>,
     pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
 }
 
 /// A refresh under way: when it was asked for, and the passage behind the
@@ -241,6 +244,9 @@ pub struct Before {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Refreshing {
     pub at: u64,
+    /// Checking for changes: the agent is shown its last answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cite: Option<Cite>,
 }

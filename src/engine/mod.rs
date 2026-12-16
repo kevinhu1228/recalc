@@ -141,6 +141,8 @@ pub struct Engine {
     /// The cell whose own answer a refresh just confirmed, until
     /// `after_write` has seen it.
     stood: Option<String>,
+    /// Runs starting now check their last answers; see `check_many`.
+    checking: bool,
     /// How the last refresh is going, or went.
     refresh: Option<RefreshTally>,
     /// Cells touched since a frontend last asked. Removed cells appear here and
@@ -290,6 +292,7 @@ impl Engine {
             groups: exec::Groups::default(),
             run_cites: HashMap::new(),
             stood: None,
+            checking: false,
             refresh: None,
             touched: HashSet::new(),
         };

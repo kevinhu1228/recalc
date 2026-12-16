@@ -66,11 +66,13 @@ export interface Suggestion {
   cite?: Cite;
 }
 
-/** An answer as it was before a refresh changed it. Mirrors model::Before. */
+/** The other answer to a cell run again: the one before it, or, once that was
+ * put back (`restored`), the new one turned down. Mirrors model::Before. */
 export interface Before {
   value: string;
   cite?: Cite;
   provenance: Provenance;
+  restored?: boolean;
 }
 
 export type MarkKind = "verified" | "flagged";
@@ -169,7 +171,7 @@ export interface Cell {
   session_id: string | null;
   provenance: Provenance;
   // grafted on by the snapshot, or sent only when set
-  /** The answer a refresh replaced, until a person keeps the new one or puts it back. */
+  /** Set when running again changed the answer, until a person is done comparing. */
   before?: Before;
   /** Set while a refresh of this cell is queued or running. */
   refreshing?: { at: number };

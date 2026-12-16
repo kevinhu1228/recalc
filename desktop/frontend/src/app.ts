@@ -262,70 +262,34 @@ function runSelection() {
   return runNames(board.selectedNames());
 }
 
-/** Ask agents again: the selected answers when several are selected, else every
- * answer on this sheet and among the named cells. */
-async function refreshAnswers() {
-  const answered = (n: string) => {
-    const c = board.get(n);
-    const k = c ? stateKind(c.state) : "";
-    return c?.kind === "agent_call" && c.value !== "" && k !== "computing" && k !== "queued" && k !== "awaiting";
-  };
-  let names = board.selectedNames().filter(answered);
-  if (board.selectedNames().length < 2 || !names.length) names = [...board.cells.keys()].filter(answered);
-  if (!names.length) {
-    flash = "No answers to refresh here yet: run the agent cells first";
-    flashIsError = false;
-    inspector.renderInspector();
-    return;
-  }
-  const groups = new Map<number, chrome.RefreshGroup>();
-  for (const n of names) {
-    const co = a1Coord(n);
-    const col = co ? co[0] : 0;
-    const head = co ? board.get(a1Name(col, 1)) : undefined;
-    const label = !co ? "Named cells" : head?.kind === "literal" && head.value ? head.value.split("\n")[0] : `Column ${colLetters(col)}`;
-    const g = groups.get(col) ?? { label, names: [], verified: 0 };
-    g.names.push(n);
-    if (board.get(n)?.mark?.kind === "verified") g.verified++;
-    groups.set(col, g);
-  }
-  const avg = averageCost();
-  const picked = await chrome.pickRefresh(
-    [...groups].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity)).map(([, g]) => g),
-    (n) => (avg === null || !n ? "" : `About ${costLabel(avg * n)} at this board's average of ${costLabel(avg)} a run.`),
-  );
-  if (!picked?.length) return;
-  await run(
-    api.refreshAnswers(picked).then((out) => {
-      flash = `Refreshing ${out.ran.length} answer${out.ran.length === 1 ? "" : "s"}; what changes is listed under Needs You`;
-      flashIsError = false;
-      side.showTray("decisions");
-      inspector.renderInspector();
-    }),
-  );
+/** Ask whether the selected answers still hold, showing agents their last ones. */
+function checkSelected() {
+  const names = board.selectedNames().filter((n) => board.get(n)?.kind === "agent_call" && board.get(n)?.value !== "");
+  if (names.length) void runNames(names, { again: true, check: true });
 }
 
 function nextChange() {
   const all = changes.changed();
   if (!all.length) return;
-  const at = all.findIndex((c) => c.name === board.selection.active);
+  const here = board.selection.active === null ? null : board.full(board.selection.active);
+  const at = all.findIndex((c) => board.full(c.name) === here);
   goTo(all[(at + 1) % all.length].name);
 }
 
 function goTo(name: string) {
   select(name);
-  grid.scrollIntoView(name);
 }
 
-/** Keep or put back the changes selected, then move to the next one. */
-function settleSelected(keep: boolean) {
+/** Swap the selected answers with the ones beside them: put the old back, or
+ * having done that, return to the new. */
+function putBackSelected() {
   const cells = board.selectedNames().map((n) => board.get(n)).filter((c): c is Cell => !!c?.before && !c.refreshing);
-  if (!cells.length) return;
-  const all = changes.changed();
-  const last = all.findIndex((c) => c.name === cells[cells.length - 1].name);
-  const gone = new Set(cells.map((c) => c.name));
-  const next = [...all.slice(last + 1), ...all].find((c) => !gone.has(c.name));
-  void run((keep ? changes.keep(cells) : changes.putBack(cells)).then(() => next && goTo(next.name)));
+  if (cells.length) void run(changes.swap(cells));
+}
+
+function acceptChanges() {
+  const cells = changes.changed();
+  if (cells.length) void run(changes.accept(cells));
 }
 
 /** The board's ! cells, as the palette lists them: running one is choosing it
@@ -389,9 +353,10 @@ let upToDateKey = "";
 const CONFIRM_RUNS = 20;
 const CONFIRM_USD = 2;
 
-async function runNames(names: string[], confirmed = false) {
+async function runNames(names: string[], opts: { confirmed?: boolean; again?: boolean; check?: boolean } = {}) {
+  const { confirmed = false, check = false } = opts;
   const key = names.join(",");
-  const again = key === upToDateKey;
+  const again = opts.again || key === upToDateKey;
   upToDateKey = "";
   if (!confirmed) {
     // A re-run takes every agent cell; otherwise only those without a current answer.
@@ -421,15 +386,15 @@ async function runNames(names: string[], confirmed = false) {
     }
   }
   return run(
-    api.runSelection(names, again).then(async (out) => {
+    api.runSelection(names, again, check).then(async (out) => {
       out.up_to_date ??= [];
       if (!again && !out.ran.length && out.up_to_date.length && !out.need_confirm.length) {
         upToDateKey = key;
-        flash = `All ${out.up_to_date.length} already up to date. Run Selection again to re-run them.`;
+        flash = `All ${out.up_to_date.length} already up to date. Run Selection again to re-run them, or Check for Changes to see if they still hold.`;
         inspector.renderInspector();
         return;
       }
-      const bits = [`${out.ran.length} ${again ? "re-run" : "started"}`];
+      const bits = [`${out.ran.length} ${check ? "being checked" : again ? "re-run" : "started"}`];
       if (!again && out.up_to_date.length) {
         bits.push(`${out.up_to_date.length} already up to date (Run Selection again to re-run them)`);
       }
@@ -438,6 +403,7 @@ async function runNames(names: string[], confirmed = false) {
       if (out.need_confirm.length) {
         bits.push(`${out.need_confirm.length} need confirmation (${out.need_confirm.slice(0, 4).join(", ")}); run them one at a time`);
       }
+      if (again) bits.push("changes are listed in Needs You");
       flash = bits.join(" · ");
       inspector.renderInspector();
     }),
@@ -554,6 +520,9 @@ interface Review {
   verified: number;
   flagged: number;
   skipped: number;
+  /** Going through answers that changed, not unverified ones: P swaps. */
+  changes?: boolean;
+  swapped: number;
 }
 let review: Review | null = null;
 
@@ -570,34 +539,46 @@ function startReview() {
       const x = a1Coord(a)!;
       const y = a1Coord(b)!;
       return x[0] - y[0] || x[1] - y[1];
-    });
+    })
+    .map((n) => board.full(n));
   if (!queue.length) {
     flash = r && board.selectedNames().length > 1 ? "Every answer in the selection is verified" : "Every answer is verified";
     flashIsError = false;
     inspector.renderInspector();
     return;
   }
-  review = { queue, at: 0, verified: 0, flagged: 0, skipped: 0 };
+  review = { queue, at: 0, verified: 0, flagged: 0, skipped: 0, swapped: 0 };
   // Show the source passage the answer rests on.
-  if (queue.some((n) => board.get(n)?.cite)) side.showTray("source");
+  if (queue.some((n) => board.all.get(n)?.cite)) side.showTray("source");
+  showReviewCell();
+}
+
+/** The same, over the answers that changed when run again. */
+function reviewChanges() {
+  const queue = changes.changed().filter((c) => !c.before!.restored).map((c) => board.full(c.name));
+  if (!queue.length) return;
+  review = { queue, at: 0, verified: 0, flagged: 0, skipped: 0, swapped: 0, changes: true };
+  $("grid-wrap").focus({ preventScroll: true });
   showReviewCell();
 }
 
 function showReviewCell() {
   if (!review) return;
   // May have been signed off elsewhere in the meantime.
-  while (review.at < review.queue.length && board.get(review.queue[review.at])?.mark?.kind === "verified") review.at++;
+  while (review.at < review.queue.length && board.get(board.local(review.queue[review.at]))?.mark?.kind === "verified") review.at++;
   if (review.at >= review.queue.length) return endReview(true);
-  const name = review.queue[review.at];
+  const name = board.local(review.queue[review.at]);
   select(name);
-  grid.scrollIntoView(name);
 }
 
 function endReview(finished = false) {
   if (!review) return;
-  const { verified, flagged, skipped } = review;
+  const { verified, flagged, skipped, swapped } = review;
+  const over = review.changes;
   review = null;
-  flash = `${finished ? "Review done" : "Review stopped"}: ${verified} verified, ${flagged} flagged, ${skipped} skipped`;
+  flash = over
+    ? `${finished ? "That's every change" : "Review stopped"}: ${swapped} put back, ${verified} verified, ${flagged} flagged. Done in Needs You clears the list`
+    : `${finished ? "Review done" : "Review stopped"}: ${verified} verified, ${flagged} flagged, ${skipped} skipped`;
   flashIsError = false;
   inspector.renderInspector();
 }
@@ -605,7 +586,7 @@ function endReview(finished = false) {
 /** The keys a review takes; true when the key was one of them. */
 function reviewKey(e: KeyboardEvent): boolean {
   if (!review || e.altKey) return false;
-  const name = review.queue[review.at];
+  const name = board.local(review.queue[review.at]);
   const key = e.key.toLowerCase();
   if (key === "v") {
     void run(api.setMark([name], "verified")).then(() => {
@@ -624,15 +605,25 @@ function reviewKey(e: KeyboardEvent): boolean {
         showReviewCell();
       });
     });
+  } else if (key === "p" && review.changes) {
+    const cell = board.get(name);
+    if (cell?.before) {
+      const back = !cell.before.restored;
+      void run(changes.swap([cell])).then(() => {
+        if (!review) return;
+        review.swapped += back ? 1 : -1;
+        review.at++;
+        showReviewCell();
+      });
+    }
   } else if (key === "j" || key === "s") {
     review.skipped++;
     review.at++;
     showReviewCell();
   } else if (key === "k") {
     review.at = Math.max(0, review.at - 1);
-    select(review.queue[review.at]);
-    grid.scrollIntoView(review.queue[review.at]);
-  } else if (e.key === "Escape") {
+    select(board.local(review.queue[review.at]));
+      } else if (e.key === "Escape") {
     endReview();
   } else return false;
   e.preventDefault();
@@ -641,7 +632,7 @@ function reviewKey(e: KeyboardEvent): boolean {
 
 function reviewStatus() {
   if (!review) return null;
-  return { at: Math.min(review.at + 1, review.queue.length), total: review.queue.length, name: review.queue[review.at] };
+  return { at: Math.min(review.at + 1, review.queue.length), total: review.queue.length, name: board.local(review.queue[review.at] ?? ""), changes: review.changes };
 }
 
 function flagSelected() {
@@ -834,7 +825,7 @@ async function addQuestionColumn() {
   }
   select(added.answers[0], added.answers[added.answers.length - 1]);
   // The dialog already showed the count and cost; no second confirmation.
-  if (picked.run) void runNames(added.answers, true);
+  if (picked.run) void runNames(added.answers, { confirmed: true });
 }
 
 /** The answer type agents in the selection must return. */
@@ -1399,8 +1390,8 @@ function contextMenu(x: number, y: number) {
   const busy = cell && (stateKind(cell.state) === "computing" || stateKind(cell.state) === "queued");
   chrome.showContextMenu(x, y, [
     busy ? entry("cell.stop") : multi ? entry("cell.run_selection") : entry("cell.run"),
-    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.refresh"), entry("cell.driver_answer")] : []),
-    ...(board.selectedNames().some((n) => board.get(n)?.before) ? [null, entry("cell.keep_change"), entry("cell.put_back"), null] : []),
+    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.check"), entry("cell.driver_answer")] : []),
+    ...(board.selectedNames().some((n) => board.get(n)?.before) ? [null, entry("cell.put_back"), null] : []),
     cell?.kind === "agent_call" ? entry("agent.session") : entry("cell.terminal"),
     null,
     { label: "Copy", shortcut: "⌘C", run: () => document.execCommand("copy") },
@@ -1439,7 +1430,6 @@ function headerMenu(x: number, y: number, axis: "rows" | "cols", index: number) 
       ? [entry("edit.insert_row"), entry("edit.insert_row_below"), entry("edit.delete_rows"), null, entry("format.header"), entry("format.more"), entry("cell.run_selection"), entry("view.freeze")]
       : [
           entry("cell.run_column"),
-          entry("cell.refresh"),
           entry("cell.add_column"),
           null,
           entry("edit.sort_asc"),
@@ -1504,7 +1494,10 @@ editor.initEditor({
 
 inspector.initInspector({
   runColumn,
-  settleSelected,
+  putBackSelected,
+  nextChange,
+  checkSelected,
+  runAgain: () => void runNames(board.selectedNames(), { again: true }),
   flash: () => (flash ? { text: flash, error: flashIsError } : null),
   review: reviewStatus,
   endReview: () => endReview(),
@@ -1523,6 +1516,7 @@ inspector.initInspector({
 
 side.setFormatView(() => renderFormatView(true));
 side.initSide({
+  reviewChanges,
   newCell,
   select,
   // A double click on a named row edits it there, as a grid cell is edited in place.
@@ -1550,9 +1544,10 @@ actions.initActions({
   newCell,
   runSelected,
   runSelection,
-  refreshAnswers: () => void refreshAnswers(),
+  checkSelected,
   nextChange,
-  settleSelected,
+  putBackSelected,
+  acceptChanges,
   driverAnswer,
   driverRunning: side.driverRunning,
   boardScripts,

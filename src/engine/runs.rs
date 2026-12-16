@@ -462,7 +462,9 @@ impl Engine {
                     ));
                 }
                 self.log_as(&by, format!("ran {name}"));
+                self.begin_refresh(name);
                 self.spawn_run(name)
+                    .inspect_err(|_| self.unsettle(name, Outcome::Failed))
             }
             _ => bail!("{name} is not a command, action, or agent cell"),
         }
@@ -514,7 +516,8 @@ impl Engine {
     }
 
     /// Run every runnable cell in `names` that isn't running, queued or
-    /// verified, and unless `all`, only those out of date. Literals and empties
+    /// verified, and unless `all`, only those out of date. Checking for changes
+    /// asks verified agent cells too. Literals and empties
     /// are skipped; cells the danger scan flags are returned for confirmation.
     pub fn trigger_many(&mut self, names: &[String], by: Actor, all: bool) -> RunSelection {
         let mut out = RunSelection::default();
@@ -528,8 +531,10 @@ impl Engine {
                 cell.kind,
                 CellKind::Command | CellKind::Action | CellKind::AgentCall
             );
+            let asks_again =
+                self.checking && cell.kind == CellKind::AgentCall && !cell.value.is_empty();
             if !runnable
-                || cell.verified()
+                || (cell.verified() && !asks_again)
                 || matches!(cell.state, CellState::Computing | CellState::Queued)
             {
                 continue;

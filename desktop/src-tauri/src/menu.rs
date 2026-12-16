@@ -128,7 +128,7 @@ const CELL: Spec = &[
         "CmdOrCtrl+Shift+Enter",
     ),
     ("cell.run_column", "Run Column", "Alt+CmdOrCtrl+Enter"),
-    ("cell.refresh", "Refresh Answers…", ""),
+    ("cell.check", "Check for Changes", ""),
     ("cell.driver_answer", "Ask the Driver to Answer", ""),
     ("cell.stop", "Stop", "CmdOrCtrl+."),
     ("cell.stop_all", "Stop All Runs", "CmdOrCtrl+Shift+."),
@@ -145,8 +145,8 @@ const CELL: Spec = &[
     ("cell.review", "Review Answers", "Alt+CmdOrCtrl+R"),
     ("", "", ""),
     ("cell.next_change", "Next Changed Answer", "Alt+CmdOrCtrl+J"),
-    ("cell.keep_change", "Keep New Answer", "Alt+CmdOrCtrl+K"),
     ("cell.put_back", "Put Back Old Answer", "Alt+CmdOrCtrl+B"),
+    ("cell.accept_changes", "Accept All Changes", ""),
     ("", "", ""),
     (
         "cell.add_column",

@@ -23,7 +23,7 @@ const CELL_COMMANDS = new Set([
   "set_cell", "edit_computed", "delete_cells", "fill", "paste_text", "paste_values", "paste_cells",
   "trigger", "stop", "set_format", "set_answer_type", "run_selection", "resolve_decision", "console",
   "needs_confirm", "set_series", "dismiss_suggestion", "set_mark", "import_csv", "import_files",
-  "refresh_answers", "settle_changes", "adopt_suggestion",
+  "settle_changes", "adopt_suggestion",
   "session_open", "session_end", "session_notify", "session_handoff", "set_cite", "driver_answer",
 ]);
 /** Commands that act on the sheet the grid shows. */
@@ -93,11 +93,9 @@ export const openDemo = (name: string) => invoke<void>("open_demo", { name });
 export const getLayout = () => invoke<string>("get_layout");
 export const setLayout = (json: string) => invoke<void>("set_layout", { json });
 export const copyText = (text: string) => invoke<void>("copy_text", { text });
-export const runSelection = (names: string[], all = false) =>
-  invoke<RunSelection>("run_selection", { names, all });
-/** Ask agent cells again, each with its last answer to confirm or correct. */
-export const refreshAnswers = (names: string[]) => invoke<RunSelection>("refresh_answers", { names });
-/** Keep the answers a refresh changed, or put the old ones back. */
+export const runSelection = (names: string[], all = false, check = false) =>
+  invoke<RunSelection>("run_selection", check ? { names, all, check } : { names, all });
+/** Be done with answers that changed (`keep`), or swap each with the one beside it. */
 export const settleChanges = (names: string[], keep: boolean) => invoke<void>("settle_changes", { names, keep });
 export const adoptSuggestion = (name: string, value: string) => invoke<void>("adopt_suggestion", { name, value });
 export const setBudget = (dollars: number | null) => invoke<void>("set_budget", { dollars });

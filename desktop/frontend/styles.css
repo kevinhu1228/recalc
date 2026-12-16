@@ -3309,24 +3309,38 @@ button.act.primary:hover {
   transform: rotate(90deg);
 }
 
-/* ---- what a refresh changed ---- */
+/* ---- answers that changed when run again ---- */
 
-.cell .mark-glyph.changed {
-  color: var(--accent);
-  font-weight: 600;
+.cell .change-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
-.notice.changed {
-  border-left-color: var(--accent);
-  background: var(--accent-soft);
+.changed {
+  margin: 8px 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--canvas);
 }
-.need-change .glyph {
-  color: var(--accent);
+.changed-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.changed-head .acts {
+  margin: 0 0 0 auto;
 }
 .change {
   display: grid;
-  gap: 4px;
-  margin-top: 2px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 13px;
   color: var(--text);
   user-select: text;
 }
@@ -3337,51 +3351,112 @@ button.act.primary:hover {
   overflow: auto;
 }
 .change-text del {
-  color: var(--error);
-}
-.change-text ins {
-  color: var(--ok);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 2px;
-}
-.change-side {
-  display: grid;
-  grid-template-columns: 6.5em 1fr;
-  gap: 0 6px;
-}
-.change-label,
-.change-note,
-.change-about {
+  margin-right: 4px;
   color: var(--text-3);
 }
-.change-side .change-note {
-  grid-column: 2;
+.change-text ins {
+  text-decoration: none;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  font-weight: 500;
 }
-.change-passage .change-text {
+.change-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px 20px;
+}
+.change-label {
+  color: var(--text-3);
+  font-size: 11px;
+  margin-bottom: 1px;
+}
+.change-passage {
   color: var(--text-2);
+  font-size: 12px;
 }
-.change-about {
+.rerun-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  padding-bottom: 6px;
+  white-space: normal;
+}
+.rerun-head > div {
+  flex: 1;
+  min-width: 0;
+}
+.rerun-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.rerun-rest {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.rerun-rest:empty {
+  display: none;
+}
+.change-question {
+  padding: 8px 14px 2px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-row.change-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(64px, 28%) 1fr;
+  align-items: baseline;
+  gap: 10px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 12.5px;
+}
+.change-row.on {
+  background: var(--accent-soft);
+}
+.change-which {
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-what {
+  display: grid;
+  /* The old answer takes what it needs up to just under half. */
+  grid-template-columns: fit-content(44%) auto minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.change-what .was,
+.change-what .now {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
 }
-.refresh-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  white-space: normal;
-}
-.refresh-summary {
-  flex: 1;
-  min-width: 8em;
+.change-what .was,
+.change-what .to,
+.change-what .now {
   color: var(--text);
 }
-.refresh-note {
-  margin-top: 8px;
-  min-height: 1.4em;
-  color: var(--text-2);
-  font-size: 12px;
+.change-row.restored .now {
+  grid-column: 1 / -1;
+  color: var(--text-3);
+}
+.tray-row.change-row .zz {
+  position: absolute;
+  align-self: stretch;
+  right: 8px;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  background: var(--surface-2);
 }

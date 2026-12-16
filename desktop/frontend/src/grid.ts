@@ -654,11 +654,10 @@ export function cellFace(td: HTMLElement, cell: Cell) {
     m.title = cell.mark.kind === "verified" ? "Verified" : cell.mark.note ? `Flagged: ${cell.mark.note}` : "Flagged";
     td.appendChild(m);
   }
-  if (cell.before) {
+  if (cell.before && !cell.before.restored) {
     const d = document.createElement("span");
-    d.className = "mark-glyph changed";
-    d.textContent = "\u0394";
-    d.title = `Changed by a refresh. It was: ${firstLine(cell.before.value).slice(0, 200) || "(empty)"}`;
+    d.className = "change-dot";
+    d.title = `Changed when it ran again. It was: ${firstLine(cell.before.value).slice(0, 200) || "(empty)"}`;
     td.appendChild(d);
   }
   const val = document.createElement("span");
@@ -790,7 +789,7 @@ export function expandCell(name: string): boolean {
   const notes: string[] = [];
   if (cell.mark?.kind === "flagged") notes.push(cell.mark.note ? `flagged: ${cell.mark.note}` : "flagged");
   if (cell.cite) notes.push(`cites ${cell.cite.file}${cell.cite.found === false ? " (the quote isn't in the file as written)" : ""}`, `\u201c${cell.cite.quote.trim()}\u201d`);
-  if (cell.before) notes.push(`before the refresh: ${cell.before.value || "(empty)"}`);
+  if (cell.before && !cell.before.restored) notes.push(`before: ${cell.before.value || "(empty)"}`);
   fillCard(card, notes, cell);
   card.classList.add("pinned");
   const r = td.getBoundingClientRect();

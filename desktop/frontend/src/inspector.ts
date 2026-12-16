@@ -2,7 +2,7 @@
 
 import { renderProse } from "./prose.js";
 import { a1Coord, a1Name, rectLabel } from "./a1.js";
-import { renderChange } from "./changes.js";
+import { changed, renderChange } from "./changes.js";
 import type { MenuEntry } from "./chrome.js";
 import { showContextMenu } from "./chrome.js";
 import { firstLine, valueClass } from "./grid.js";
@@ -17,7 +17,7 @@ import { actorShort, API_PRICES, costLabel, scriptPath, elapsedLabel, isAgent, i
 export interface InspectorHandlers {
   /** The last error or command result to show, if any. */
   flash(): { text: string; error: boolean } | null;
-  review(): { at: number; total: number; name: string } | null;
+  review(): { at: number; total: number; name: string; changes?: boolean } | null;
   endReview(): void;
   runWithConfirm(cell: Cell): void;
   runSelection(): void;
@@ -31,7 +31,12 @@ export interface InspectorHandlers {
   addQuestionColumn(): void;
   answerTypeSelection(): void;
   runColumn(): void;
-  settleSelected(keep: boolean): void;
+  putBackSelected(): void;
+  nextChange(): void;
+  /** Run the selection again though it's current. */
+  runAgain(): void;
+  /** Ask whether the selected answers still hold. */
+  checkSelected(): void;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -228,6 +233,7 @@ function renderActions(body: HTMLElement, cell: Cell) {
   }
   acts.appendChild(verify);
   more.push(flagged ? { label: "Unflag", run: () => handlers.setMark(null) } : { label: "Flag…", shortcut: "⇧⌘Y", run: () => handlers.flagWithNote() });
+  if (cell.kind === "agent_call" && cell.value !== "" && k === "ok") more.push(null, { label: "Check for changes", run: () => handlers.checkSelected() });
   more.push(null);
   more.push({ label: "Format…", shortcut: "⌘1", run: () => handlers.formatSelection() });
   more.push({ label: "Answer type…", run: () => handlers.answerTypeSelection() });
@@ -436,7 +442,11 @@ function renderBlock(title: HTMLElement, body: HTMLElement, r: [number, number, 
   const acts = document.createElement("div");
   acts.className = "acts";
   if (runnable > 0) {
-    acts.appendChild(button("Run selection", () => handlers.runSelection(), "Run what's out of date here: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped (⇧⌘↩)"));
+    const current = cells.filter((c) => isRunnable(c.kind)).every((c) => c.kind === "agent_call" && c.value !== "" && stateKind(c.state) === "ok");
+    if (current) {
+      acts.appendChild(button("Run again", () => handlers.runAgain(), "Every answer here is current. Run the prompts once more; where an answer changes, the old one stays beside it. Verified cells are skipped"));
+      acts.appendChild(button("Check for changes", () => handlers.checkSelected(), "Ask whether these answers still hold, when what they rest on may have moved. Each agent sees its last answer, and repeats it or corrects it"));
+    } else acts.appendChild(button("Run selection", () => handlers.runSelection(), "Run what's out of date here: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped (⇧⌘↩)"));
   }
   const allVerified = verified === cells.length && cells.length > 0;
   acts.appendChild(button(allVerified ? "Unverify all" : "Verify all", () => handlers.setMark(allVerified ? null : "verified"),
@@ -884,20 +894,34 @@ function renderDecision(body: HTMLElement, cell: Cell) {
   body.appendChild(hint(rec === null ? "Press the option's number, or click it." : "Press the option's number, or Enter for the recommended one."));
 }
 
-/** What a refresh changed here, to keep or put back. */
+/** How running again came out here: the old answer beside the new, or that it
+ * still holds. */
 function renderBefore(body: HTMLElement, cell: Cell) {
-  if (!cell.before || cell.refreshing) return;
+  if (cell.refreshing) return;
+  if (!cell.before) {
+    if (board.refresh?.cells[board.full(cell.name)] === "unchanged") {
+      const ok = document.createElement("div");
+      ok.className = "note-line";
+      ok.textContent = "Ran again: same answer.";
+      body.appendChild(ok);
+    }
+    return;
+  }
+  const back = cell.before.restored;
   const box = document.createElement("div");
-  box.className = "notice changed";
+  box.className = "changed";
   const head = document.createElement("div");
-  head.textContent = "A refresh changed this answer:";
-  const acts = document.createElement("div");
+  head.className = "changed-head";
+  const title = document.createElement("span");
+  title.textContent = back ? "Old answer put back. The new one was:" : "Changed when it ran again";
+  const acts = document.createElement("span");
   acts.className = "acts";
   acts.append(
-    button("Keep", () => handlers.settleSelected(true), "Accept the new answer (⌥⌘K)", "small"),
-    button("Put back", () => handlers.settleSelected(false), "Return to the old answer and its passage (⌥⌘B)", "small"),
+    button(back ? "Use new" : "Put back", () => handlers.putBackSelected(), back ? "Return to the new answer and its passage (⌥⌘B)" : "Return to the old answer and its passage (⌥⌘B)", "small"),
   );
-  box.append(head, renderChange(cell), acts);
+  if (changed().length > 1) acts.append(button("Next change", () => handlers.nextChange(), "Go to the next answer that changed (⌥⌘J)", "small"));
+  head.append(title, acts);
+  box.append(head, renderChange(cell));
   body.appendChild(box);
 }
 
@@ -977,7 +1001,7 @@ function reviewBar(body: HTMLElement) {
   meter.appendChild(fill);
   const keys = document.createElement("span");
   keys.className = "review-keys";
-  keys.textContent = "V verify · F flag · J skip · K back";
+  keys.textContent = rv.changes ? "J next · P put back · V verify · F flag · K back" : "V verify · F flag · J skip · K back";
   const stop = document.createElement("button");
   stop.className = "act small";
   stop.textContent = "Stop (Esc)";

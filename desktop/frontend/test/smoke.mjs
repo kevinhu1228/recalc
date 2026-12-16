@@ -465,12 +465,15 @@ await tick();
 
 // ---- what changed, word by word ----
 {
-  const { wordDiff } = await import("../js/changes.js");
+  const { wordDiff, gist } = await import("../js/changes.js");
   const show = (was, now) => wordDiff(was, now)?.map((p) => (p.kind === "old" ? `[-${p.text}]` : p.kind === "new" ? `[+${p.text}]` : p.text)).join("") ?? null;
   assert.strictEqual(show("ends on 30 days notice", "ends on 60 days notice"), "ends on [-30][+60] days notice");
   assert.strictEqual(show("a b c", "a b c d"), "a b c[+ d]");
   assert.strictEqual(show("Yes", "It cannot be ended early"), null, "nothing shared: shown whole");
   assert.strictEqual(show("", "new"), null);
+  assert.deepStrictEqual(gist("It renews unless told 30 days before.", "It renews unless told 90 days before."), ["30 days", "90 days"]);
+  assert.deepStrictEqual(gist("Yes", "No"), ["Yes", "No"]);
+  assert.deepStrictEqual(gist("a b", "a b c"), ["(nothing)", "c"]);
   assert.strictEqual(wordDiff("w ".repeat(700), "w ".repeat(700)), null, "too long to compare word by word");
 }
 
@@ -1388,7 +1391,7 @@ assert.strictEqual(doc.querySelectorAll("#toolbar button").length, 7, "the toolb
 // Run is a split button: its ▾ offers Run Selection and asking the Driver.
 press("#toolbar .split-caret");
 await tick();
-assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Refresh Answers…", "Ask the Driver to Answer"], "the Run menu");
+assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Check for Changes", "Ask the Driver to Answer"], "the Run menu");
 assert.ok($("ctx").querySelectorAll(".item")[3].classList.contains("disabled"), "asking the Driver waits for a running Driver");
 key(doc, "Escape");
 assert.strictEqual([...doc.querySelectorAll("#toolbar button span")].pop()?.textContent, "Commands", "Commands ends the actions");
