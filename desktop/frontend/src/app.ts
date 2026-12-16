@@ -262,6 +262,11 @@ function runSelection() {
   return runNames(board.selectedNames());
 }
 
+/** Run everything selected once more, current or not. */
+function runAgain() {
+  void runNames(board.selectedNames(), { again: true });
+}
+
 /** Ask whether the selected answers still hold, showing agents their last ones. */
 function checkSelected() {
   const names = board.selectedNames().filter((n) => board.get(n)?.kind === "agent_call" && board.get(n)?.value !== "");
@@ -388,13 +393,13 @@ async function runNames(names: string[], opts: { confirmed?: boolean; again?: bo
       out.up_to_date ??= [];
       if (!again && !out.ran.length && out.up_to_date.length && !out.need_confirm.length) {
         upToDateKey = key;
-        flash = `All ${out.up_to_date.length} already up to date. Run Selection again to re-run them, or Check for Changes to see if they still hold.`;
+        flash = `All ${out.up_to_date.length} already up to date. Run Again (Run ▾) gets new answers; Check for Changes asks if these still hold.`;
         inspector.renderInspector();
         return;
       }
       const bits = [`${out.ran.length} ${check ? "being checked" : again ? "re-run" : "started"}`];
       if (!again && out.up_to_date.length) {
-        bits.push(`${out.up_to_date.length} already up to date (Run Selection again to re-run them)`);
+        bits.push(`${out.up_to_date.length} already up to date`);
       }
       const estimate = estimateCost(out.ran);
       if (estimate) bits.push(`about ${costLabel(estimate)} at this board's average`);
@@ -1388,7 +1393,7 @@ function contextMenu(x: number, y: number) {
   const busy = cell && (stateKind(cell.state) === "computing" || stateKind(cell.state) === "queued");
   chrome.showContextMenu(x, y, [
     busy ? entry("cell.stop") : multi ? entry("cell.run_selection") : entry("cell.run"),
-    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.check"), entry("cell.driver_answer")] : []),
+    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.run_again"), entry("cell.check"), entry("cell.driver_answer")] : []),
     ...(board.selectedNames().some((n) => board.get(n)?.before) ? [null, entry("cell.put_back"), null] : []),
     cell?.kind === "agent_call" ? entry("agent.session") : entry("cell.terminal"),
     null,
@@ -1495,7 +1500,7 @@ inspector.initInspector({
   putBackSelected,
   nextChange,
   checkSelected,
-  runAgain: () => void runNames(board.selectedNames(), { again: true }),
+  runAgain,
   flash: () => (flash ? { text: flash, error: flashIsError } : null),
   review: reviewStatus,
   endReview: () => endReview(),
@@ -1543,6 +1548,7 @@ actions.initActions({
   runSelected,
   runSelection,
   checkSelected,
+  runAgain,
   nextChange,
   putBackSelected,
   acceptChanges,

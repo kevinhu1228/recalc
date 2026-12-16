@@ -251,7 +251,7 @@ To go through many answers:
 
 **Running answers again.** There are two ways to ask again, and both keep the old answer beside a new one:
 
-- **Run** (Run Again in the Inspector, or Run Selection twice) runs the prompt as written. Use it for another draft, another idea, or a second opinion. Verified cells are skipped.
+- **Run Again** (Run ▾, or the Inspector) runs the prompt as written. Use it for another draft, another idea, or a second opinion. Verified cells are skipped.
 - **Check for Changes** (Run ▾, or the Inspector) asks whether answers still hold after files or data have changed. Each agent sees its last answer and repeats it or corrects it, so an answer that still holds stays word for word. An agent shown its last answer can lean towards it. If you've edited the prompt, or an input has changed, the cell just runs; an answer over 8,000 characters isn't shown either.
 
 Either way:

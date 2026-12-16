@@ -1333,7 +1333,7 @@ const TOOLBAR: Array<[string, string, string] | "|" | "spacer"> = [
 let actionById: (id: string) => Action | undefined;
 
 /** What the Run button's ▾ offers. */
-const RUN_MENU = ["cell.run", "cell.run_selection", "cell.check", "cell.driver_answer"];
+const RUN_MENU = ["cell.run", "cell.run_selection", "cell.run_again", "cell.check", "cell.driver_answer"];
 
 export function initToolbar(lookup: (id: string) => Action | undefined) {
   actionById = lookup;
@@ -1378,7 +1378,7 @@ export function initToolbar(lookup: (id: string) => Action | undefined) {
     caret.className = "split-caret";
     caret.dataset.menu = "run";
     caret.appendChild(icon("chevron"));
-    caret.title = "More ways to run: Run Selection, check for changes, or ask the Driver to answer";
+    caret.title = "Choose how to run";
     caret.setAttribute("aria-label", "More ways to run");
     caret.setAttribute("aria-haspopup", "menu");
     caret.onclick = () => {

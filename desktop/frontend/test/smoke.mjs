@@ -1391,7 +1391,7 @@ assert.strictEqual(doc.querySelectorAll("#toolbar button").length, 7, "the toolb
 // Run is a split button: its ▾ offers Run Selection and asking the Driver.
 press("#toolbar .split-caret");
 await tick();
-assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Check for Changes", "Ask the Driver to Answer"], "the Run menu");
+assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Run Again", "Check for Changes", "Ask the Driver to Answer"], "the Run menu");
 assert.ok($("ctx").querySelectorAll(".item")[3].classList.contains("disabled"), "asking the Driver waits for a running Driver");
 key(doc, "Escape");
 assert.strictEqual([...doc.querySelectorAll("#toolbar button span")].pop()?.textContent, "Commands", "Commands ends the actions");

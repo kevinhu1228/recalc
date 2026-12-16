@@ -156,6 +156,19 @@ await check("a verified answer isn't replaced: the new one is suggested, and ado
   assert.equal(c.pending_suggestions.length, 1);
 });
 
+await check("Run Again in the menu re-runs current answers, and is off with nothing to re-run", async () => {
+  await cell(page, "B4").click();
+  const before = (await get("B4")).provenance.at;
+  await app.menu("cell.run_again");
+  await until(async () => (await get("B4")).provenance.at > before, { what: "the re-run" });
+  await idle();
+  await cell(page, "A2").click();
+  await page.locator("#toolbar .split-caret").first().click();
+  const item = page.locator("#ctx .item", { hasText: "Run Again" });
+  assert.match((await item.getAttribute("class")) ?? "", /disabled/);
+  await page.keyboard.press("Escape");
+});
+
 await check("a plain re-run leaves verified cells alone, and only a check shows the last answer", async () => {
   const out = await app.call("run_selection", { names: ["C3"], all: true });
   assert.deepEqual(out.ran, []);
@@ -261,11 +274,11 @@ await check("a re-run finished while you're in another app sends one notificatio
   if (process.env.DEBUG) console.log(got);
   assert.deepEqual(got, {
     focused: [],
-    same: ["The run is done: No answers changed"],
+    same: ["No answers changed: 4 the same"],
     stopped: [],
-    changed: ["The run is done: 1 answer changed, 1 the same"],
-    leftover: ["The run is done: No answers changed"],
-    failed: ["The run is done: No answers changed, 1 the same, 1 failed"],
+    changed: ["1 answer changed: 1 the same"],
+    leftover: ["No answers changed: 2 the same"],
+    failed: ["1 run failed: 1 the same"],
   });
   await away(false);
   await page.unroute("**/invoke");

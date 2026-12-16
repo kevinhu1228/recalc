@@ -259,7 +259,7 @@ const KIND_WORD: Record<NeedKind, string> = {
 
 /** The board whose re-run is under way, and what one that ended came to. */
 let runningOn: string | null = null;
-let runDone: string | null = null;
+let runDone: { title: string; rest: string } | null = null;
 
 /** Whether a re-run has just ended. Its changes, failures and suggestions make
  * one piece of news, and so does finding nothing new. */
@@ -269,10 +269,16 @@ function noteRunEnd(): boolean {
   const outcomes = Object.values(board.refresh?.cells ?? {});
   // Stopping all of it was the person's doing.
   if (!was || runningOn || was !== board.dir || outcomes.every((o) => o === "stopped")) return false;
-  const n = outcomes.filter((o) => o === "changed").length;
-  runDone = outcomes.every((o) => o === "unchanged")
-    ? "No answers changed"
-    : [`${n || "No"} answer${n === 1 ? "" : "s"} changed`, others()].filter(Boolean).join(", ");
+  const count = (o: string) => outcomes.filter((x) => x === o).length;
+  const [n, held, failed] = [count("changed"), count("held"), count("failed")];
+  // What matters most is the title; the rest is under it.
+  runDone = n
+    ? { title: `${n} answer${n === 1 ? "" : "s"} changed`, rest: others() || "What it replaced is kept for you to compare" }
+    : held
+      ? { title: `${held} new suggestion${held === 1 ? "" : "s"}`, rest: others(`${held} suggested`) }
+      : failed
+        ? { title: `${failed} run${failed === 1 ? "" : "s"} failed`, rest: others(`${failed} failed`) }
+        : { title: "No answers changed", rest: others() };
   return true;
 }
 
@@ -308,7 +314,7 @@ function flushNews() {
   waiting = [];
   if ((news.length === 0 && !done) || document.hasFocus()) return;
   const title = done
-    ? "The run is done"
+    ? done.title
     : news.every((n) => n.kind === "done")
       ? news.length === 1
         ? `${news[0].cell.name} finished`
@@ -325,7 +331,7 @@ function flushNews() {
           .join(" \u00b7 ") + (news.length > 3 ? " \u2026" : "");
   named = first?.name ?? null;
   lastShown = Date.now();
-  void api.notify(title, [done, list].filter(Boolean).join(" \u00b7 ")).catch(() => {});
+  void api.notify(title, [done?.rest, list].filter(Boolean).join(" \u00b7 ")).catch(() => {});
 }
 
 window.addEventListener("focus", () => {

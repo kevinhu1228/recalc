@@ -25,6 +25,7 @@ export interface ActionCtx {
   newCell(): void;
   runSelected(): void;
   runSelection(): void;
+  runAgain(): void;
   checkSelected(): void;
   nextChange(): void;
   putBackSelected(): void;
@@ -111,6 +112,10 @@ export function initActions(ctx: ActionCtx) {
   const anyRunnable = () => board.selectedNames().some((n) => {
     const c = board.get(n);
     return c !== undefined && isRunnable(c.kind);
+  });
+  const anyAnswered = () => board.selectedNames().some((n) => {
+    const c = board.get(n);
+    return c !== undefined && isRunnable(c.kind) && c.value !== "" && c.mark?.kind !== "verified";
   });
   // A value to sign off or a sign-off to undo; verifying an unrun cell would lock an empty answer.
   const verifiable = () => board.selectedNames().some((n) => {
@@ -219,7 +224,7 @@ export function initActions(ctx: ActionCtx) {
       menu: "Cell",
       label: "Run Selection",
       shortcut: "⇧⌘↩",
-      title: "Run what's out of date in the selection: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped; when all are current, run it twice to re-run them",
+      title: "Run what's out of date in the selection: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped; Run Again re-runs current ones",
       enabled: anyRunnable,
       run: ctx.runSelection,
     },
@@ -239,6 +244,14 @@ export function initActions(ctx: ActionCtx) {
       title: "Run every agent, command, and action cell in this column below the header; verified and running cells are skipped",
       enabled: onGrid,
       run: ctx.runColumn,
+    },
+    {
+      id: "cell.run_again",
+      menu: "Cell",
+      label: "Run Again",
+      title: "Run everything selected once more, current or not, for another try. Agents aren't shown their last answers; where an answer changes, the old one stays beside it. Verified and running cells are skipped",
+      enabled: anyAnswered,
+      run: ctx.runAgain,
     },
     {
       id: "cell.check",
@@ -318,7 +331,7 @@ export function initActions(ctx: ActionCtx) {
     {
       id: "cell.accept_changes",
       menu: "Cell",
-      label: "Accept All Changes",
+      label: "Finish Review",
       title: "Be done comparing: every answer stands as it is now, and the marks and the list clear",
       enabled: () => board.everywhere().some((c) => c.before && !c.refreshing),
       run: ctx.acceptChanges,

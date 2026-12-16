@@ -94,8 +94,8 @@ export function running(): number {
   return Object.values(board.refresh?.cells ?? {}).filter((o) => o === "running").length;
 }
 
-/** "17 unchanged, 1 failed": the rest of the last re-run. */
-export function others(): string {
+/** "17 the same, 1 failed": the rest of the last re-run, without what `told` already says. */
+export function others(told = ""): string {
   const n: Record<string, number> = {};
   for (const o of Object.values(board.refresh?.cells ?? {})) n[o] = (n[o] ?? 0) + 1;
   const bits: string[] = [];
@@ -103,7 +103,7 @@ export function others(): string {
   if (n.unchanged) bits.push(`${n.unchanged} the same`);
   if (n.failed) bits.push(`${n.failed} failed`);
   if (n.stopped) bits.push(`${n.stopped} stopped`);
-  return bits.join(", ");
+  return bits.filter((b) => b !== told).join(", ");
 }
 
 /** The other answer beside this one, words that differ marked, and the passages
