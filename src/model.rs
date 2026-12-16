@@ -248,8 +248,8 @@ pub struct Cite {
     pub location: Option<String>,
     pub by: Actor,
     pub at: u64,
-    /// Whether the quote was found in the file when cited; None if the file
-    /// couldn't be read.
+    /// Whether the quote was found in the file when cited; None if it wasn't
+    /// checked: a web page, or a file that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<bool>,
 }

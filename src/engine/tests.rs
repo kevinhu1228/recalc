@@ -161,12 +161,20 @@ async fn a_citation_can_point_at_another_cell_or_a_web_page() {
         at: 1,
         found: None,
     };
+    // A check on the citation passes only when the passage was found.
+    e.set("check", "= if({auc.cited}, 'ok', 'open it')", Actor::Cli)
+        .unwrap();
+    assert_eq!(value(&e, "check"), "open it");
     e.set_cite("auc", Some(cite("cell:raw", "auc: 0.791")))
         .unwrap();
     assert_eq!(e.cells["auc"].cite.as_ref().unwrap().found, Some(true));
+    assert_eq!(value(&e, "check"), "ok");
     e.set_cite("auc", Some(cite("cell:raw", "auc: 0.83")))
         .unwrap();
     assert_eq!(e.cells["auc"].cite.as_ref().unwrap().found, Some(false));
+    assert_eq!(value(&e, "check"), "open it");
+    e.set_cite("auc", Some(cite("cell:raw", "auc: 0.791")))
+        .unwrap();
     e.set_cite(
         "auc",
         Some(cite("https://example.com/paper", "AUC of 0.791")),
@@ -177,6 +185,11 @@ async fn a_citation_can_point_at_another_cell_or_a_web_page() {
         None,
         "a web page isn't checked"
     );
+    assert_eq!(value(&e, "check"), "open it");
+    e.set_cite("auc", Some(cite("missing.md", "AUC of 0.791")))
+        .unwrap();
+    assert_eq!(e.cells["auc"].cite.as_ref().unwrap().found, None);
+    assert_eq!(value(&e, "check"), "open it");
     assert!(e.set_cite("auc", Some(cite("cell:../x", "y"))).is_err());
     assert!(e.set_cite("auc", Some(cite("/etc/hosts", "y"))).is_err());
 }

@@ -151,10 +151,12 @@ impl Engine {
                 Some(crate::model::MarkKind::Flagged) => "flagged".into(),
                 None => String::new(),
             },
+            // Only a passage recalc found counts: a web page isn't fetched, so
+            // its quote is unchecked, and a check on it must not pass.
             Some("cited") => c
                 .cite
                 .as_ref()
-                .is_some_and(|ct| ct.found != Some(false))
+                .is_some_and(|ct| ct.found == Some(true))
                 .to_string(),
             Some(_) => String::new(),
         }

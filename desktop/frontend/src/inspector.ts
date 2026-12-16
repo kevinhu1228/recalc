@@ -348,6 +348,11 @@ function renderCite(body: HTMLElement, cell: Cell) {
   box.append(head, quote);
   if (c.found === false) {
     box.appendChild(errLine(`This passage isn't in ${c.file} as quoted. Check the answer against the document before you trust it.`));
+  } else if (c.found == null) {
+    const el = document.createElement("div");
+    el.className = "note-line";
+    el.textContent = /^https?:/.test(c.file) ? "Not checked: recalc doesn't open web pages." : `Not checked: ${c.file} couldn't be read.`;
+    box.appendChild(el);
   }
   body.appendChild(box);
 }
