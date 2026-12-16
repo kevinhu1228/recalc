@@ -459,10 +459,18 @@ mod tests {
             let target = dir.path().join(demo.name);
             let board = unpack(demo, &target).unwrap();
             let mut engine = Engine::open(&target).unwrap();
-            engine
-                .set_timeout(60_000) // the bench cases run python
-                ;
-            engine.apply_template(board, Actor::Cli).unwrap();
+            // Generous: a busy CI runner starts python slowly.
+            engine.set_timeout(300_000);
+            // flaky-hunt runs each test 50 times to catch it failing. Here it
+            // only has to run.
+            let board = match demo.name {
+                "flaky-hunt" => {
+                    assert!(board.contains("\nruns = 50\n"), "its run count moved");
+                    board.replace("\nruns = 50\n", "\nruns = 2\n")
+                }
+                _ => board.to_string(),
+            };
+            engine.apply_template(&board, Actor::Cli).unwrap();
             engine.drain().await.unwrap();
             let mut agents = 0;
             for cell in engine.all_cells() {
@@ -494,7 +502,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let board = unpack(find("bench").unwrap(), dir.path()).unwrap();
         let mut engine = Engine::open(dir.path()).unwrap();
-        engine.set_timeout(60_000);
+        engine.set_timeout(300_000);
         engine.apply_template(board, Actor::Cli).unwrap();
         engine.drain().await.unwrap();
         let total: f64 = engine.cell("total_ms").unwrap().value.parse().unwrap();

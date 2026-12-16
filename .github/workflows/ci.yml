@@ -1,9 +1,3 @@
-# PAUSED while the repo is private (since 2026-09-24): Actions minutes on a
-# private repo, the macOS e2e job most of all, cost real money. The workflow is
-# disabled in GitHub, not deleted. When the repo goes public, turn it back on
-# with `gh workflow enable ci`, then delete this note. Until then, run the
-# checks locally (cargo fmt/clippy/test, and npm test in desktop/frontend and
-# desktop/e2e).
 name: ci
 on:
   push:
