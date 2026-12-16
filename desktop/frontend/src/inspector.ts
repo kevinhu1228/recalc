@@ -195,7 +195,7 @@ function renderActions(body: HTMLElement, cell: Cell) {
       acts.appendChild(b);
       acts.appendChild(button("Stop", () => handlers.run(api.stop(cell.name)), "Stop the run; the cell keeps its last value (⌘.)", "danger"));
     } else {
-      const label = cell.kind === "action" ? "Trigger" : cell.kind === "agent_call" ? "Run agent" : "Run";
+      const label = cell.kind === "action" ? "Trigger" : cell.kind === "agent_call" ? (cell.value === "" ? "Run agent" : "Run again") : "Run";
       const title = cell.kind === "action" ? "Run this action once (⌘↩)" : cell.kind === "agent_call" ? "Run the agent in the background; its answer becomes the value (⌘↩)" : "Run the command now (⌘↩)";
       acts.appendChild(button(label, () => handlers.runWithConfirm(cell), title));
     }
@@ -444,8 +444,8 @@ function renderBlock(title: HTMLElement, body: HTMLElement, r: [number, number, 
   if (runnable > 0) {
     const current = cells.filter((c) => isRunnable(c.kind)).every((c) => c.kind === "agent_call" && c.value !== "" && stateKind(c.state) === "ok");
     if (current) {
-      acts.appendChild(button("Run again", () => handlers.runAgain(), "Every answer here is current. Run the prompts once more; where an answer changes, the old one stays beside it. Verified cells are skipped"));
-      acts.appendChild(button("Check for changes", () => handlers.checkSelected(), "Ask whether these answers still hold, when what they rest on may have moved. Each agent sees its last answer, and repeats it or corrects it"));
+      acts.appendChild(button("Run again", () => handlers.runAgain(), "Run the prompts again without showing the agents their last answers. Where an answer changes, the old one stays beside it. Verified cells are skipped"));
+      acts.appendChild(button("Check for changes", () => handlers.checkSelected(), "Show each agent its last answer, and ask it to repeat it if it still holds or correct it. For when files or data may have changed"));
     } else acts.appendChild(button("Run selection", () => handlers.runSelection(), "Run what's out of date here: cells whose inputs changed, that never ran, or that failed. Current, verified, and running cells are skipped (⇧⌘↩)"));
   }
   const allVerified = verified === cells.length && cells.length > 0;
@@ -913,7 +913,7 @@ function renderBefore(body: HTMLElement, cell: Cell) {
   const head = document.createElement("div");
   head.className = "changed-head";
   const title = document.createElement("span");
-  title.textContent = back ? "Old answer put back. The new one was:" : "Changed when it ran again";
+  title.textContent = back ? "Old answer put back. The new one was:" : "Answer changed";
   const acts = document.createElement("span");
   acts.className = "acts";
   acts.append(

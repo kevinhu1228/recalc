@@ -563,9 +563,43 @@ async fn a_re_run_reports_each_changed_answer_with_the_old_one() {
     let outs = call(&mut s, 0, 5, "get_range", block);
     assert_eq!(
         payload(&outs[0]),
-        json!({"values": [["60 days"], ["30 days"], ["30 days"]], "changed": {"B2": {"was": "30 days"}}})
+        json!({"values": [["60 days"], ["30 days"], ["30 days"]], "changed": {"B2": {"was": "30 days"}}, "held": {"B4": {"suggests": "90 days"}}})
     );
     assert_eq!(s.engine.cell("B4").unwrap().pending_suggestions.len(), 1);
+
+    // A check asks answers only: an action beside them doesn't run.
+    s.engine
+        .set("C2", "!echo x >> ran.txt", Actor::Human)
+        .unwrap();
+    let outs = call(
+        &mut s,
+        0,
+        50,
+        "run_range",
+        json!({"from": "B2", "to": "C2", "check": true}),
+    );
+    assert_eq!(payload(&outs[0])["queued"], json!(["B2"]));
+    land(&mut s).await;
+
+    // A re-run that fails doesn't satisfy a wait, though the last answer is there.
+    for (id, predicate) in [
+        (60, json!({"name": "B3"})),
+        (61, json!({"name": "B3", "predicate": "!= ''"})),
+    ] {
+        let _ = std::fs::remove_file(d.path().join("B3"));
+        call(
+            &mut s,
+            0,
+            id + 10,
+            "run_range",
+            json!({"from": "B3", "to": "B3", "all": true}),
+        );
+        assert!(call(&mut s, 0, id, "await_cell", predicate).is_empty());
+        let out = wait_for(&mut s).await;
+        assert_eq!(out["satisfied"], false, "{out}");
+        assert_eq!(out["state"], "error", "{out}");
+        assert_eq!(out["value"], "30 days", "{out}");
+    }
 }
 
 #[tokio::test]

@@ -61,7 +61,7 @@ const answers = async (list) => Promise.all(list.map(get));
 
 await check("running current answers again compares them; what still holds is left alone", async () => {
   says("B2", "Either party may end it on 60 days' written notice.");
-  says("B3", "**Either party may end it on 30 days' written notice**");
+  says("B3", "Either party may end it on 30 days' written notice");
   says("B4", "It cannot be ended early.");
   await page.locator("#tab-decisions").click();
   await cell(page, "B2").click();

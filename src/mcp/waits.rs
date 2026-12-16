@@ -320,8 +320,12 @@ impl Server {
                 } => {
                     let value = self.value_of(&waiter.name);
                     let running = self.rerunning(&waiter.name);
+                    let state = self.engine.cell(&waiter.name).map(|c| &c.state);
+                    let answered = matches!(state, Some(crate::model::CellState::Ok));
+                    let stopped = *rerun && matches!(state, Some(crate::model::CellState::Stale));
                     let met = match predicate {
-                        _ if running => false,
+                        // A re-run that failed still shows the last answer.
+                        _ if running || (*rerun && !answered) => false,
                         // The parse was validated when the waiter registered,
                         // so an error here is an eval error: not met yet.
                         Some(p) => {
@@ -345,6 +349,14 @@ impl Server {
                             "satisfied": false,
                             "state": "error",
                             "error": error,
+                        })))
+                    } else if stopped {
+                        Some(Ok(json!({
+                            "value": value,
+                            "changed": value != *initial,
+                            "satisfied": false,
+                            "state": "stale",
+                            "note": "its run was stopped, or an input has changed since; run it again for a current answer",
                         })))
                     } else if now >= waiter.deadline {
                         let mut out = json!({

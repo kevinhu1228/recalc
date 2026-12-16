@@ -118,6 +118,8 @@ pub(super) fn get_range(engine: &Engine, args: &Value) -> std::result::Result<Va
     let mut errors = serde_json::Map::new();
     // Answers that changed when run again, until the person is done with them: the old ones.
     let mut changed = serde_json::Map::new();
+    // New answers that verified cells didn't take: a person's to adopt.
+    let mut held = serde_json::Map::new();
     for r in lo_r..=hi_r {
         let mut row = Vec::new();
         for c in lo_c..=hi_c {
@@ -127,17 +129,23 @@ pub(super) fn get_range(engine: &Engine, args: &Value) -> std::result::Result<Va
                 errors.insert(name.clone(), json!(e));
             }
             if let Some(before) = cell.and_then(|c| c.before.as_ref()).filter(|b| !b.restored) {
-                changed.insert(name, json!({"was": before.value}));
+                changed.insert(name.clone(), json!({"was": before.value}));
+            }
+            if let Some(s) = cell.filter(|c| c.verified()).and_then(|c| {
+                let from_run = |s: &&crate::model::Suggestion| s.from == Actor::Engine;
+                c.pending_suggestions.iter().rev().find(from_run)
+            }) {
+                held.insert(name, json!({"suggests": s.value}));
             }
             row.push(cell.map(|c| c.value.clone()).unwrap_or_default());
         }
         rows.push(row);
     }
-    if errors.is_empty() && changed.is_empty() {
+    if errors.is_empty() && changed.is_empty() && held.is_empty() {
         return Ok(json!(rows));
     }
     let mut out = json!({"values": rows});
-    for (key, cells) in [("errors", errors), ("changed", changed)] {
+    for (key, cells) in [("errors", errors), ("changed", changed), ("held", held)] {
         if !cells.is_empty() {
             out[key] = Value::Object(cells);
         }

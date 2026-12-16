@@ -273,11 +273,7 @@ function nextChange() {
   if (!all.length) return;
   const here = board.selection.active === null ? null : board.full(board.selection.active);
   const at = all.findIndex((c) => board.full(c.name) === here);
-  goTo(all[(at + 1) % all.length].name);
-}
-
-function goTo(name: string) {
-  select(name);
+  select(all[(at + 1) % all.length].name);
 }
 
 /** Swap the selected answers with the ones beside them: put the old back, or
@@ -356,7 +352,9 @@ const CONFIRM_USD = 2;
 async function runNames(names: string[], opts: { confirmed?: boolean; again?: boolean; check?: boolean } = {}) {
   const { confirmed = false, check = false } = opts;
   const key = names.join(",");
-  const again = opts.again || key === upToDateKey;
+  // Cancelling keeps that, but a check or Run Again called off doesn't arm it.
+  const primed = key === upToDateKey;
+  const again = opts.again || primed;
   upToDateKey = "";
   if (!confirmed) {
     // A re-run takes every agent cell; otherwise only those without a current answer.
@@ -377,7 +375,7 @@ async function runNames(names: string[], opts: { confirmed?: boolean; again?: bo
         `Run ${agents.length}`,
       );
       if (!ok) {
-        if (again) upToDateKey = key;
+        if (primed) upToDateKey = key;
         flash = "Nothing was run";
         flashIsError = false;
         inspector.renderInspector();
@@ -623,7 +621,7 @@ function reviewKey(e: KeyboardEvent): boolean {
   } else if (key === "k") {
     review.at = Math.max(0, review.at - 1);
     select(board.local(review.queue[review.at]));
-      } else if (e.key === "Escape") {
+  } else if (e.key === "Escape") {
     endReview();
   } else return false;
   e.preventDefault();

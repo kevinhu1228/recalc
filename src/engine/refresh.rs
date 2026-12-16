@@ -53,8 +53,18 @@ impl Engine {
     /// they say is held as a suggestion. A stale cell's question or inputs have
     /// moved, so its old answer isn't shown: it just runs.
     pub fn check_many(&mut self, names: &[String], by: Actor) -> RunSelection {
+        // Only answers can be checked: a command or action would just run.
+        let answered: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                self.cells
+                    .get(*n)
+                    .is_some_and(|c| c.kind == CellKind::AgentCall && !c.value.is_empty())
+            })
+            .cloned()
+            .collect();
         self.checking = true;
-        let out = self.trigger_many(names, by, true);
+        let out = self.trigger_many(&answered, by, true);
         self.checking = false;
         out
     }
@@ -233,7 +243,7 @@ impl Engine {
         cell.before = None;
         self.store.set_state(&cell)?;
         self.put(cell);
-        self.log_as(&by, format!("kept the new answer in {name}"));
+        self.log_as(&by, format!("finished comparing {name}"));
         Ok(())
     }
 
@@ -312,7 +322,6 @@ impl Engine {
         self.recompute(dependents)
     }
 
-    /// A cell's answer as it stands, to come back to with `set_answer_state`.
     /// Whether the cell still holds the answer `state` describes: a newer one
     /// isn't undo's to replace.
     pub fn still_holds(&self, name: &str, state: &AnswerState) -> bool {
@@ -321,6 +330,7 @@ impl Engine {
             .is_some_and(|c| c.value == state.value && c.source == state.source)
     }
 
+    /// A cell's answer as it stands, to come back to with `set_answer_state`.
     pub fn answer_state(&self, name: &str) -> Option<AnswerState> {
         self.cells.get(name).map(|c| AnswerState {
             source: c.source.clone(),
@@ -361,35 +371,23 @@ impl Engine {
     }
 }
 
-/// Whether two answers read the same: ignoring capitals, spacing, quote style,
-/// a closing full stop, and markdown that only styles. `C#` and `C`, or `-5`
-/// and `5`, still differ.
+/// Whether two answers are the same text but for typography: curly quotes,
+/// space at the ends of lines, and a closing full stop. Nothing more: a cell
+/// can hold code, an identifier or a list, where capitals, spacing and
+/// asterisks mean something.
 pub(super) fn same_answer(a: &str, b: &str) -> bool {
     a == b || plain(a) == plain(b)
 }
 
 fn plain(s: &str) -> String {
-    let mut words = Vec::new();
-    for line in s.lines() {
-        let line = line.trim_start();
-        let heading = line.trim_start_matches('#');
-        let line = if heading.len() < line.len() && heading.starts_with(' ') {
-            heading
-        } else {
-            line
-        };
-        let line = match line.strip_prefix("* ") {
-            Some(item) => format!("- {item}"),
-            None => line.to_string(),
-        };
-        let line = line
-            .replace("**", "")
-            .replace('`', "")
-            .replace(['\u{2018}', '\u{2019}'], "'")
-            .replace(['\u{201c}', '\u{201d}'], "\"")
-            .to_lowercase();
-        words.extend(line.split_whitespace().map(str::to_string));
+    let s = s
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace(['\u{201c}', '\u{201d}'], "\"");
+    let text = s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    let text = text.trim_end();
+    // One full stop, not an ellipsis.
+    match text.strip_suffix('.') {
+        Some(t) if !t.ends_with('.') => t.to_string(),
+        _ => text.to_string(),
     }
-    let text = words.join(" ");
-    text.strip_suffix('.').unwrap_or(&text).to_string()
 }

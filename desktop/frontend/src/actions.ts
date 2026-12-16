@@ -244,7 +244,7 @@ export function initActions(ctx: ActionCtx) {
       id: "cell.check",
       menu: "Cell",
       label: "Check for Changes",
-      title: "Ask whether the selected answers still hold, when what they rest on may have moved. Each agent sees its last answer, and repeats it or corrects it. For another try, use Run",
+      title: "Show each agent its last answer, and ask it to repeat it if it still holds or correct it. For when files or data may have changed",
       enabled: () => board.selectedNames().some((n) => board.get(n)?.kind === "agent_call" && board.get(n)?.value !== ""),
       run: ctx.checkSelected,
     },
@@ -303,7 +303,7 @@ export function initActions(ctx: ActionCtx) {
       label: "Next Changed Answer",
       shortcut: "⌥⌘J",
       title: "Jump to the next answer that changed when it ran again",
-      enabled: () => board.everywhere().some((c) => c.before),
+      enabled: () => board.everywhere().some((c) => c.before && !c.refreshing),
       run: ctx.nextChange,
     },
     {
@@ -320,7 +320,7 @@ export function initActions(ctx: ActionCtx) {
       menu: "Cell",
       label: "Accept All Changes",
       title: "Be done comparing: every answer stands as it is now, and the marks and the list clear",
-      enabled: () => board.everywhere().some((c) => c.before),
+      enabled: () => board.everywhere().some((c) => c.before && !c.refreshing),
       run: ctx.acceptChanges,
     },
     {

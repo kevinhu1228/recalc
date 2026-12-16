@@ -4820,7 +4820,12 @@ fn says(dir: &tempfile::TempDir, cell: &str, answer: &str) {
 
 async fn refresh(e: &mut Engine, names: &[&str]) -> RunSelection {
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    let out = e.check_many(&names, Actor::Human);
+    let out = if names.iter().any(|n| e.cell(n).unwrap().value.is_empty()) {
+        // A first run: nothing to check yet.
+        e.trigger_many(&names, Actor::Human, true)
+    } else {
+        e.check_many(&names, Actor::Human)
+    };
     e.drain().await.unwrap();
     out
 }
@@ -4852,12 +4857,8 @@ fn mark(kind: crate::model::MarkKind) -> Option<crate::model::Mark> {
 #[test]
 fn answers_that_only_look_different_are_the_same() {
     use super::refresh::same_answer as same;
-    assert!(same(
-        "It runs **two years**.\n",
-        "it runs two  years\u{2028}".trim()
-    ));
-    assert!(same("the parties\u{2019} notice", "The parties' notice."));
-    assert!(same("# Term\n* one\n* two", "Term\n- one\n- two"));
+    assert!(same("the parties\u{2019} notice", "the parties' notice."));
+    assert!(same("one  \ntwo\n", "one\ntwo"));
     for (a, b) in [
         ("30 days", "60 days"),
         ("-5", "5"),
@@ -4868,6 +4869,11 @@ fn answers_that_only_look_different_are_the_same() {
         ("#1", "1"),
         ("", "Yes"),
         ("1.5", "15"),
+        ("ABC", "abc"),
+        ("x**2", "x2"),
+        ("`id`", "id"),
+        ("  return t", "return t"),
+        ("wait...", "wait.."),
     ] {
         assert!(!same(a, b), "{a:?} and {b:?} differ");
     }
@@ -4895,7 +4901,7 @@ async fn a_refresh_keeps_what_stands_and_sets_the_old_answer_beside_a_new_one() 
     let first = e.cell("B3").unwrap().provenance.clone();
 
     // Same words dressed up: the old text and passage stay, readers are current.
-    says(&dir, "B2", "**30 Days.**");
+    says(&dir, "B2", "30 days.");
     says(&dir, "B3", "60 days");
     refresh(&mut e, &["B2"]).await;
     let b2 = e.cell("B2").unwrap();
@@ -4960,7 +4966,7 @@ async fn a_second_refresh_compares_with_the_answer_last_reviewed() {
     refresh(&mut e, &["B2"]).await;
     assert_eq!(e.cell("B2").unwrap().before.as_ref().unwrap().value, "one");
     // Back to where it started: nothing to review, and readers follow.
-    says(&dir, "B2", "One.");
+    says(&dir, "B2", "one.");
     refresh(&mut e, &["B2"]).await;
     let c = e.cell("B2").unwrap();
     assert_eq!((c.value.as_str(), c.before.is_none()), ("one", true));

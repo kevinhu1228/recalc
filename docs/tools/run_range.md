@@ -30,7 +30,7 @@
 
 The same for `trigger_cell`, `run_range` and the window's Run.
 
-1. The agent runs the prompt as written. With `check` it also gets its last answer, and is told to work the question out again, then repeat it exactly or correct it; a stale cell (edited prompt, changed input) just runs. An answer that differs only in capitals, spacing, quote style, styling or a final full stop counts as unchanged.
+1. The agent runs the prompt as written. With `check` it also gets its last answer, and is told to work the question out again, then repeat it exactly or correct it; a stale cell (edited prompt, changed input) just runs. An answer that differs only in curly quotes, space at line ends or a final full stop counts as unchanged.
 2. A changed answer lands at once, with the old one kept beside it. `get_range` lists it under `changed`. Putting one back is the person's; there is no tool for it.
 3. With `check`, verified agent cells are asked too and listed under `verified`. A new answer there is held as a suggestion.
 

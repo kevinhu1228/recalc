@@ -21,7 +21,7 @@ On a cell in error the result adds `state: "error"` and `error: "<message>"`. An
 
 ## Flow
 
-1. An already-satisfied predicate returns at once, unless the cell is being asked again: it shows its last answer until that run ends, so the wait holds until then. With no predicate it ends with the run, and `changed` says whether the answer moved. A timeout meanwhile adds `running: true`.
+1. An already-satisfied predicate returns at once, unless the cell is being asked again: it shows its last answer until that run ends, so the wait holds until then. With no predicate it ends with the run, and `changed` says whether the answer moved. A timeout meanwhile adds `running: true`. A run that fails or is stopped never satisfies the wait, though the last answer is still there: it returns with `state`.
 2. A re-call from the same connection on the same cell replaces the earlier waiter, so a client that killed the previous call leaves no orphan.
 3. A satisfied wait registers the cell as read.
 

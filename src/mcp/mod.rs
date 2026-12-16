@@ -424,13 +424,13 @@ impl Server {
                         "up_to_date": ran.up_to_date,
                         "need_a_person": ran.need_confirm,
                         "hint": if again {
-                            "they run max_agents at a time, each after the cells it reads, and show their last answers until they finish: await_cell each, or call get_range until it has no still_running. Then it lists under changed each answer that differs from last time, with the old one. Report those; putting one back is the person's, in Needs You"
+                            "they run max_agents at a time, each after the cells it reads, and show their last answers until they finish: await_cell(name, \"!= ''\") on each, or call get_range until it has no still_running. Then it lists under changed each answer that differs from last time, with the old one, and under held each new answer a verified cell didn't take. Report both; putting one back is the person's, in Needs You"
                         } else {
                             "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last"
                         },
                     });
                     if !verified.is_empty() {
-                        out["verified"] = json!({"cells": verified, "note": "a new answer here is held as a suggestion (pending_suggestions on get_cell); the verified one stays"});
+                        out["verified"] = json!({"cells": verified, "note": "a new answer here is held as a suggestion (held in get_range); the verified one stays"});
                     }
                     if args["from"].is_string() {
                         if let Some(note) = self.reach_note(&names) {
