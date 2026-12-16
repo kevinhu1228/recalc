@@ -427,11 +427,21 @@ pub(crate) fn from_disk_image(exe: &Path) -> bool {
         && parts[3].as_os_str().to_string_lossy().ends_with(".app")
 }
 
+/// Set by a restart into an update: the board its window had open.
+pub const REOPEN: &str = "RECALC_REOPEN";
+
 /// The board to open when none was named, and whether it's a new one.
 /// Opened from Finder or the Dock the working directory is `/` (a Linux
 /// launcher gives home), never a board, so reopen the most recent board, or
 /// else start an Untitled board in the boards folder, as New Board does.
 pub fn launch_dir() -> (PathBuf, bool) {
+    if let Some(dir) = std::env::var_os(REOPEN).map(PathBuf::from) {
+        // Once only, and not for the agents this starts.
+        std::env::remove_var(REOPEN);
+        if dir.join(".recalc").is_dir() {
+            return (dir, false);
+        }
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     if cwd != Path::new("/") && cwd != home {

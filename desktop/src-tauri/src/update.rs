@@ -175,7 +175,15 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| format!("The update didn't install: {e}"))?;
     // A restart skips RunEvent::Exit: stop the runs here, as a quit would.
-    app.state::<Shared>().lock().engine.shutdown();
+    let dir = {
+        let shared = app.state::<Shared>();
+        let mut board = shared.lock();
+        board.engine.shutdown();
+        board.engine.dir().to_path_buf()
+    };
+    // macOS relaunches the app in `/`, so say which board this window had.
+    std::env::set_var(crate::board::REOPEN, &dir);
+    crate::board::push_recent(&dir);
     app.restart();
 }
 
