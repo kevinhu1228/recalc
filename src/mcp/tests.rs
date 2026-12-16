@@ -485,6 +485,67 @@ async fn run_range_queues_a_table_and_returns_at_once() {
 }
 
 #[tokio::test]
+async fn a_refresh_reports_each_changed_answer_with_the_old_one() {
+    let (d, mut s) = server_with_agents("[agents]\nstandin = \"cat $RECALC_AGENT\"\n");
+    let says = |n: &str, text: &str| std::fs::write(d.path().join(n), text).unwrap();
+    for n in ["B2", "B3", "B4"] {
+        says(n, "30 days");
+    }
+    init(&mut s, 0, "driver");
+    call(
+        &mut s,
+        0,
+        2,
+        "set_range",
+        json!({"from": "B2", "values": [["@standin('a')"], ["@standin('b')"], ["@standin('c')"]]}),
+    );
+    async fn land(s: &mut Server) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ["B2", "B3", "B4"]
+            .iter()
+            .any(|n| s.engine.cell(n).unwrap().state != CellState::Ok)
+        {
+            assert!(Instant::now() < deadline, "the runs didn't finish");
+            s.tick().unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let block = json!({"from": "B2", "to": "B4"});
+    call(&mut s, 0, 3, "run_range", block.clone());
+    land(&mut s).await;
+    s.engine
+        .set_mark(
+            "B4",
+            Some(crate::model::Mark {
+                kind: crate::model::MarkKind::Verified,
+                by: Actor::Human,
+                at: 1,
+                note: None,
+            }),
+        )
+        .unwrap();
+    says("B2", "60 days");
+    says("B4", "90 days");
+    let outs = call(
+        &mut s,
+        0,
+        4,
+        "run_range",
+        json!({"from": "B2", "to": "B4", "refresh": true}),
+    );
+    let out = payload(&outs[0]);
+    assert_eq!(out["queued"], json!(["B2", "B3", "B4"]), "{out}");
+    assert_eq!(out["verified"]["cells"], json!(["B4"]), "{out}");
+    land(&mut s).await;
+    let outs = call(&mut s, 0, 5, "get_range", block);
+    assert_eq!(
+        payload(&outs[0]),
+        json!({"values": [["60 days"], ["30 days"], ["30 days"]], "changed": {"B2": {"was": "30 days"}}})
+    );
+    assert_eq!(s.engine.cell("B4").unwrap().pending_suggestions.len(), 1);
+}
+
+#[tokio::test]
 async fn ask_agent_writes_the_handoff_as_a_cell_and_returns_the_answer() {
     let (_d, mut s) =
         server_with_agents("[agents]\nclaude = \"echo reviewed: {task} | head -1\"\n");

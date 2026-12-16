@@ -1,6 +1,7 @@
 //! Writing cells: values, sources, pastes, formats, answer types, citations, marks.
 
 use super::*;
+use crate::model::MarkKind;
 
 impl Engine {
     /// Delete cells outright; dependents read them as empty. Returns
@@ -234,6 +235,7 @@ impl Engine {
             from: prov.by,
             note,
             at: prov.at,
+            cite: None,
         });
         self.store.update(&cell)?;
         self.put(cell);
@@ -247,7 +249,10 @@ impl Engine {
         by: Actor,
         note: Option<String>,
     ) -> Result<()> {
-        if matches!(by, Actor::Agent(_)) && self.cells.get(name).is_some_and(Cell::verified) {
+        if matches!(by, Actor::Agent(_))
+            && self.cells.get(name).is_some_and(Cell::verified)
+            && !self.refreshes_own(name, content, &by)
+        {
             return self.suggest(name, content, by, note, "verified");
         }
         // An agent's answer must fit the cell's answer type. Human writes aren't
@@ -304,6 +309,13 @@ impl Engine {
                 .is_some_and(|c| c.kind == CellKind::AgentCall)
     }
 
+    /// A verified cell's own agent answering it during a refresh: `settle`
+    /// holds the answer, or sees that it still stands.
+    fn refreshes_own(&self, name: &str, content: &str, by: &Actor) -> bool {
+        self.own_answer(name, content, by)
+            && self.current(name).is_some_and(|c| c.refreshing.is_some())
+    }
+
     /// Another agent answering an `@` cell for it (the Driver, asked to answer
     /// cells itself): the value lands as the cell's answer, as its own agent's
     /// would, with its prompt kept. Verified cells take it as a suggestion,
@@ -332,9 +344,13 @@ impl Engine {
     }
 
     /// What a write to `name` recomputes: the cell itself, or for an agent's
-    /// own answer only what reads it (the `@` cell isn't stale for it).
-    fn after_write(&self, name: &str, own: bool) -> Vec<String> {
-        if own {
+    /// own answer only what reads it (the `@` cell isn't stale for it), and
+    /// for one a refresh confirmed, only what reads its passage or author.
+    fn after_write(&mut self, name: &str, own: bool) -> Vec<String> {
+        let stood = self.stood.take().is_some_and(|n| n == name);
+        if own && stood {
+            self.meta_readers(name)
+        } else if own {
             self.dependents_of(name)
         } else {
             vec![name.to_string()]
@@ -357,9 +373,17 @@ impl Engine {
         if cell.state == CellState::Queued {
             self.agent_queue.retain(|n| n != name);
         }
-        cell.value = value.to_string();
+        self.run_cites.remove(name);
+        if cell.refreshing.is_some() {
+            let was = cell.value.clone();
+            let outcome = self.settle(&mut cell, value.to_string(), by);
+            self.stood = (cell.value == was).then(|| name.to_string());
+            self.tally(name, outcome);
+        } else {
+            cell.value = value.to_string();
+            cell.provenance = Provenance::now(by);
+        }
         cell.state = CellState::Ok;
-        cell.provenance = Provenance::now(by);
         cell.provenance.note = note;
         self.store.update(&cell)?;
         self.put(cell);
@@ -527,6 +551,11 @@ impl Engine {
             ),
             None => self.log(format!("mark cleared on {name}")),
         }
+        // Signing the answer off settles a change waiting for review.
+        if cell.refreshing.is_none() && mark.as_ref().is_some_and(|m| m.kind == MarkKind::Verified)
+        {
+            cell.before = None;
+        }
         cell.mark = mark;
         self.store.update(&cell)?;
         self.put(cell);
@@ -536,8 +565,15 @@ impl Engine {
     /// Recompute formulas that read `name`'s meta (`{B2.mark}`) after it
     /// changed without the value changing.
     pub(super) fn refresh_meta_readers(&mut self, name: &str) -> Result<()> {
-        let readers: Vec<String> = self
-            .dependents_of(name)
+        let readers = self.meta_readers(name);
+        if readers.is_empty() {
+            return Ok(());
+        }
+        self.recompute(readers)
+    }
+
+    fn meta_readers(&self, name: &str) -> Vec<String> {
+        self.dependents_of(name)
             .into_iter()
             .filter(|d| {
                 self.cells.get(d).is_some_and(|c| {
@@ -548,11 +584,7 @@ impl Engine {
                         })
                 })
             })
-            .collect();
-        if readers.is_empty() {
-            return Ok(());
-        }
-        self.recompute(readers)
+            .collect()
     }
 
     /// The content that recreates a cell: its source, or a literal's value.
@@ -610,6 +642,9 @@ impl Engine {
         // write acts on pending suggestions.
         cell.confirmed = false;
         cell.pending_suggestions.clear();
+        // An old answer to another question isn't there to compare with.
+        cell.before = None;
+        cell.refreshing = None;
         if self.pending_asks.remove(name).is_some() {
             cell.decision = None;
         }

@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 mod agents;
 mod decisions;
 mod graph;
+mod refresh;
 mod rows;
 mod runs;
 mod sheets;
@@ -36,6 +37,8 @@ mod watch;
 mod write;
 
 use graph::{glob_root, walk_matches};
+use refresh::Outcome;
+pub use refresh::{AnswerState, RefreshTally};
 use runs::{source_error, split_annotations, Annotations};
 #[cfg(test)]
 use structure::remap_refs;
@@ -133,6 +136,13 @@ pub struct Engine {
     stoppers: HashMap<String, tokio::sync::oneshot::Sender<()>>,
     /// The process groups of those runs, killed when the engine goes.
     groups: exec::Groups,
+    /// The passage each plain run's cell had, put back if the run fails.
+    run_cites: HashMap<String, Cite>,
+    /// The cell whose own answer a refresh just confirmed, until
+    /// `after_write` has seen it.
+    stood: Option<String>,
+    /// How the last refresh is going, or went.
+    refresh: Option<RefreshTally>,
     /// Cells touched since a frontend last asked. Removed cells appear here and
     /// are absent from `cells`.
     touched: HashSet<String>,
@@ -278,6 +288,9 @@ impl Engine {
             source_text: HashMap::new(),
             stoppers: HashMap::new(),
             groups: exec::Groups::default(),
+            run_cites: HashMap::new(),
+            stood: None,
+            refresh: None,
             touched: HashSet::new(),
         };
         engine.sheets = engine.store.sheets();

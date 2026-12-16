@@ -614,6 +614,85 @@ export function confirm(title: string, detail: string, okLabel: string): Promise
   });
 }
 
+export interface RefreshGroup {
+  label: string;
+  names: string[];
+  verified: number;
+}
+
+/** Which question columns to ask again, all ticked; the count and cost follow
+ * the ticks. Resolves the cells to refresh, or null when dismissed. */
+export function pickRefresh(groups: RefreshGroup[], cost: (n: number) => string): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    const body = document.createElement("div");
+    const intro = document.createElement("div");
+    intro.className = "welcome-intro";
+    intro.textContent = "Each agent looks again with its last answer in hand. Where an answer changes, the old one stays beside it until you keep the new one or put the old one back.";
+    const list = document.createElement("div");
+    list.className = "value-list";
+    const note = document.createElement("div");
+    note.className = "refresh-note";
+    const boxes: Array<[RefreshGroup, HTMLInputElement]> = [];
+    const ok = document.createElement("button");
+    const picked = () => boxes.filter(([, b]) => b.checked).map(([g]) => g);
+    const update = () => {
+      const on = picked();
+      const n = on.reduce((s, g) => s + g.names.length, 0);
+      const verified = on.reduce((s, g) => s + g.verified, 0);
+      ok.textContent = `Refresh ${n}`;
+      ok.disabled = n === 0;
+      const bits = [cost(n)];
+      if (verified) bits.push(`${verified} ${verified === 1 ? "is" : "are"} verified: a new answer there is only suggested.`);
+      note.textContent = bits.filter(Boolean).join(" ");
+    };
+    for (const g of groups) {
+      const row = document.createElement("label");
+      row.className = "value-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = true;
+      box.onchange = update;
+      const text = document.createElement("span");
+      text.className = "value-text";
+      text.textContent = g.label;
+      text.title = g.label;
+      const n = document.createElement("span");
+      n.className = "count";
+      n.textContent = String(g.names.length);
+      row.append(box, text, n);
+      list.appendChild(row);
+      boxes.push([g, box]);
+    }
+    body.append(intro, list, note);
+    const acts = document.createElement("div");
+    acts.className = "acts modal-acts";
+    let done = false;
+    const finish = (v: string[] | null) => {
+      if (done) return;
+      done = true;
+      closeOverlay();
+      resolve(v);
+    };
+    ok.className = "act";
+    ok.onclick = () => finish(picked().flatMap((g) => g.names));
+    const cancel = document.createElement("button");
+    cancel.className = "act";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => finish(null);
+    acts.append(ok, cancel);
+    update();
+    openOverlay("Refresh answers", body, acts);
+    const watch = new MutationObserver(() => {
+      if ($("overlay").hidden) {
+        watch.disconnect();
+        finish(null);
+      }
+    });
+    watch.observe($("overlay"), { attributes: true });
+    queueMicrotask(() => ok.focus());
+  });
+}
+
 /** Pick which of a column's values to show: a checklist with counts, all ticked.
  * Resolves the ticked values, or null when dismissed. */
 export function pickValues(title: string, values: Array<[string, number]>, ticked: Set<string> | null): Promise<Set<string> | null> {
@@ -1333,7 +1412,7 @@ const TOOLBAR: Array<[string, string, string] | "|" | "spacer"> = [
 let actionById: (id: string) => Action | undefined;
 
 /** What the Run button's ▾ offers. */
-const RUN_MENU = ["cell.run", "cell.run_selection", "cell.driver_answer"];
+const RUN_MENU = ["cell.run", "cell.run_selection", "cell.refresh", "cell.driver_answer"];
 
 export function initToolbar(lookup: (id: string) => Action | undefined) {
   actionById = lookup;
@@ -1378,7 +1457,7 @@ export function initToolbar(lookup: (id: string) => Action | undefined) {
     caret.className = "split-caret";
     caret.dataset.menu = "run";
     caret.appendChild(icon("chevron"));
-    caret.title = "More ways to run: Run Selection, or ask the Driver to answer";
+    caret.title = "More ways to run: Run Selection, refresh answers, or ask the Driver to answer";
     caret.setAttribute("aria-label", "More ways to run");
     caret.setAttribute("aria-haspopup", "menu");
     caret.onclick = () => {

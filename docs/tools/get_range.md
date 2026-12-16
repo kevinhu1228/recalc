@@ -17,7 +17,7 @@ Give either two corners or a list of names.
 
 ## Output
 
-Block form: `[[value]]`, rows in order, empty cells as `""`. When a cell in the block is in error (an answer its answer type rejected keeps its last value, often blank), the grid comes as `{values: [[value]], errors: {cell: message}}` instead. Named form: `{name: value}`, a cell that doesn't exist as `""`.
+Block form: `[[value]]`, rows in order, empty cells as `""`. When a cell in the block is in error (an answer its answer type rejected keeps its last value, often blank), the grid comes as `{values: [[value]], errors: {cell: message}}` instead. When a refresh changed an answer and the person hasn't decided on it, the same form carries `changed: {cell: {was: old answer}}`. Named form: `{name: value}`, a cell that doesn't exist as `""`.
 
 ## Flow
 

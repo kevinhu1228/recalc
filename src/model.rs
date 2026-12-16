@@ -159,6 +159,12 @@ pub struct Cell {
     /// The passage behind the value. Cleared on every value write that
     /// doesn't bring its own.
     pub cite: Option<Cite>,
+    /// The answer a refresh replaced, kept until a person has compared them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Before>,
+    /// Set while a refresh of this `@` cell is queued or running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshing: Option<Refreshing>,
     /// The answer type a write here must fit. Survives value writes; an
     /// agent write that doesn't fit is refused (strict) or noted.
     #[serde(alias = "shape")]
@@ -216,6 +222,27 @@ pub struct Suggestion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub at: u64,
+    /// The passage behind the suggested answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cite: Option<Cite>,
+}
+
+/// An answer as it was before a refresh changed it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cite: Option<Cite>,
+    pub provenance: Provenance,
+}
+
+/// A refresh under way: when it was asked for, and the passage behind the
+/// answer being checked (a run clears the cell's own as it starts).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Refreshing {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cite: Option<Cite>,
 }
 
 /// A review mark. `Verified` turns agent writes into suggestions and makes
@@ -829,6 +856,8 @@ impl Cell {
             mark: None,
             format: None,
             cite: None,
+            before: None,
+            refreshing: None,
             answer_type: None,
             usage: None,
             session_id: None,

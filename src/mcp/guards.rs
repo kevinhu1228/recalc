@@ -12,6 +12,15 @@ impl Server {
             .is_some_and(|m| m.kind == MarkKind::Verified)
     }
 
+    /// `by` is this cell's own agent, running because of a refresh.
+    pub(super) fn refreshing_itself(&self, name: &str, by: &Actor) -> bool {
+        matches!(by, Actor::Agent(id) if id == name)
+            && self
+                .engine
+                .cell(name)
+                .is_some_and(|c| c.refreshing.is_some())
+    }
+
     pub(super) fn refuse_if_verified(
         &self,
         name: &str,

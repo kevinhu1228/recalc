@@ -287,10 +287,15 @@ impl Server {
                 self.forget_if_read(conn, &name);
                 r
             }
-            "cite_cell" => self
-                .refuse_if_verified(&name, "citation")
-                .and_then(|()| self.refuse_outside(std::slice::from_ref(&name), "citation"))
-                .and_then(|()| self.cite_cell(&args, by)),
+            // A refresh asks a verified cell's own agent again: what it cites
+            // goes with its answer, which is held for the person.
+            "cite_cell" => (if self.refreshing_itself(&name, &by) {
+                Ok(())
+            } else {
+                self.refuse_if_verified(&name, "citation")
+            })
+            .and_then(|()| self.refuse_outside(std::slice::from_ref(&name), "citation"))
+            .and_then(|()| self.cite_cell(&args, by)),
             "get_range" => {
                 let r = get_range(&self.engine, &args);
                 if r.is_ok() {
@@ -385,14 +390,31 @@ impl Server {
                 if names.is_empty() {
                     Err("run_range needs from and to, e.g. B2 and L6".to_string())
                 } else {
+                    let refresh = args["refresh"].as_bool().unwrap_or(false);
                     let all = args["all"].as_bool().unwrap_or(false);
-                    let out = self.engine.trigger_many(&names, by, all);
+                    let ran = if refresh {
+                        self.engine.refresh_many(&names, by)
+                    } else {
+                        self.engine.trigger_many(&names, by, all)
+                    };
+                    let verified: Vec<&String> = ran
+                        .ran
+                        .iter()
+                        .filter(|n| refresh && self.engine.cell(n).is_some_and(|c| c.verified()))
+                        .collect();
                     let mut out = json!({
-                        "queued": out.ran,
-                        "up_to_date": out.up_to_date,
-                        "need_a_person": out.need_confirm,
-                        "hint": "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last",
+                        "queued": ran.ran,
+                        "up_to_date": ran.up_to_date,
+                        "need_a_person": ran.need_confirm,
+                        "hint": if refresh {
+                            "they run max_agents at a time; once they land, get_range lists under changed each answer that differs, with the old one. Report those; keeping or putting back is the person's, in Needs You"
+                        } else {
+                            "they run max_agents at a time, each after the cells it reads; get_range to see them land, or await_cell on the last"
+                        },
                     });
+                    if !verified.is_empty() {
+                        out["verified"] = json!({"cells": verified, "note": "a new answer here is held as a suggestion (pending_suggestions on get_cell); the verified one stays"});
+                    }
                     if args["from"].is_string() {
                         if let Some(note) = self.reach_note(&names) {
                             out["note"] = json!(note);

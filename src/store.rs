@@ -11,8 +11,8 @@
 //! one stripped, so any value round-trips.
 
 use crate::model::{
-    on_sheet, split_sheet, valid_name, valid_sheet, Actor, AnswerType, Cell, CellKind, CellState,
-    Cite, Decision, Format, Mark, Provenance, Suggestion, Usage,
+    on_sheet, split_sheet, valid_name, valid_sheet, Actor, AnswerType, Before, Cell, CellKind,
+    CellState, Cite, Decision, Format, Mark, Provenance, Refreshing, Suggestion, Usage,
 };
 use anyhow::{bail, Context, Result};
 use notify::Watcher;
@@ -126,6 +126,10 @@ struct Meta {
     format: Option<Format>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cite: Option<Cite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Before>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refreshing: Option<Refreshing>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "shape")]
     answer_type: Option<AnswerType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +156,8 @@ impl Meta {
             mark: cell.mark.clone(),
             format: cell.format.clone(),
             cite: cell.cite.clone(),
+            before: cell.before.clone(),
+            refreshing: cell.refreshing.clone(),
             answer_type: cell.answer_type.clone(),
             usage: cell.usage.clone(),
             session_id: cell.session_id.clone(),
@@ -776,6 +782,8 @@ impl Store {
             mark: meta.mark,
             format: meta.format,
             cite: meta.cite,
+            before: meta.before,
+            refreshing: meta.refreshing,
             answer_type: meta.answer_type,
             usage: meta.usage,
             session_id: meta.session_id,

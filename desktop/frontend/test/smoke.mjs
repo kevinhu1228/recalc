@@ -463,6 +463,17 @@ globalThis.setCellReply = null;
 listeners.board({ payload: { dir: "/repo", full: false, removed: ["D9"], activity: [], cells: [], agents: { running: 1, queued: 2, max: 4 } } });
 await tick();
 
+// ---- what changed, word by word ----
+{
+  const { wordDiff } = await import("../js/changes.js");
+  const show = (was, now) => wordDiff(was, now)?.map((p) => (p.kind === "old" ? `[-${p.text}]` : p.kind === "new" ? `[+${p.text}]` : p.text)).join("") ?? null;
+  assert.strictEqual(show("ends on 30 days notice", "ends on 60 days notice"), "ends on [-30][+60] days notice");
+  assert.strictEqual(show("a b c", "a b c d"), "a b c[+ d]");
+  assert.strictEqual(show("Yes", "It cannot be ended early"), null, "nothing shared: shown whole");
+  assert.strictEqual(show("", "new"), null);
+  assert.strictEqual(wordDiff("w ".repeat(700), "w ".repeat(700)), null, "too long to compare word by word");
+}
+
 {
   // Dates as people type them, read as the cell takes them.
   const { parseDate } = await import("../js/autocomplete.js");
@@ -679,7 +690,7 @@ assert.deepStrictEqual(calls.findLast((c) => c.cmd === "resolve_decision")?.args
 assert.ok(doc.querySelector("#tray .need-ask .need-acts button.recommended")?.textContent === "2 no (recommended)", "the recommended option is marked");
 [...doc.querySelectorAll("#tray .need-suggest .need-acts button")].find((b) => b.textContent === "Adopt").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_cell")?.args, { name: "C2", content: "no" }, "Adopt writes the suggestion");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "adopt_suggestion")?.args, { name: "C2", value: "no" }, "Adopt takes the suggestion");
 [...doc.querySelectorAll("#tray .need-suggest .need-acts button")].find((b) => b.textContent === "Turn down").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
 await tick();
 assert.deepStrictEqual(calls.findLast((c) => c.cmd === "dismiss_suggestion")?.args, { name: "C2", value: "no" }, "Turn down drops the suggestion and keeps the cell");
@@ -1377,8 +1388,8 @@ assert.strictEqual(doc.querySelectorAll("#toolbar button").length, 7, "the toolb
 // Run is a split button: its ▾ offers Run Selection and asking the Driver.
 press("#toolbar .split-caret");
 await tick();
-assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Ask the Driver to Answer"], "the Run menu");
-assert.ok($("ctx").querySelectorAll(".item")[2].classList.contains("disabled"), "asking the Driver waits for a running Driver");
+assert.deepStrictEqual([...$("ctx").querySelectorAll(".item span:first-child")].map((x) => x.textContent), ["Run", "Run Selection", "Refresh Answers…", "Ask the Driver to Answer"], "the Run menu");
+assert.ok($("ctx").querySelectorAll(".item")[3].classList.contains("disabled"), "asking the Driver waits for a running Driver");
 key(doc, "Escape");
 assert.strictEqual([...doc.querySelectorAll("#toolbar button span")].pop()?.textContent, "Commands", "Commands ends the actions");
 assert.deepStrictEqual([...doc.querySelectorAll("#panel-switch button")].map((b) => b.id), ["switch-agents", "switch-format"], "the side panel's switch: Agents, then Format");

@@ -51,7 +51,8 @@ impl Engine {
             if cell.decision.as_ref().is_some_and(|d| d.from_run) {
                 cell.decision = None;
             }
-            self.store.set_state(cell)?;
+            self.unsettle(&name, Outcome::Stopped);
+            self.store.set_state(&self.cells[&name])?;
             self.store.clear_running(&name);
             self.touched.insert(name.clone());
             self.log(format!("{name}'s run ended with the process that ran it"));
@@ -222,13 +223,18 @@ impl Engine {
         // The agent may have cited this cell through its own MCP server, which the
         // mirror may not reflect yet. The run cleared the citation at start, so
         // what's on disk is this run's.
-        let cited = self
-            .store
-            .get(&done.name)
-            .ok()
-            .flatten()
-            .and_then(|c| c.cite);
+        let disk = self.store.get(&done.name).ok().flatten();
+        // Or answered it there, during a refresh: that's the answer.
+        if let Some(disk) = disk.as_ref().filter(|d| {
+            d.refreshing.is_none()
+                && d.state == CellState::Ok
+                && self.cells[&done.name].refreshing.is_some()
+        }) {
+            return self.adopt_settled(&done.name, disk.clone());
+        }
+        let cited = disk.and_then(|c| c.cite);
         let mut loose_note = None;
+        let mut refreshed = None;
         let cell = self.cells.get_mut(&done.name).expect("ran cells exist");
         if cell.state == CellState::Awaiting {
             return Ok(()); // a decision landed mid-run; don't clobber it
@@ -324,7 +330,11 @@ impl Engine {
                         format!("agent exited {}; stderr is in the console", out.exit_code)
                     })
                 } else {
-                    cell.value = stdout;
+                    if cell.refreshing.is_some() {
+                        refreshed = Some(stdout);
+                    } else {
+                        cell.value = stdout;
+                    }
                     CellState::Ok
                 };
                 cell.exit_code = Some(out.exit_code);
@@ -334,8 +344,24 @@ impl Engine {
             // Failed to launch or timed out; keep the last value.
             Err(msg) => cell.state = CellState::Error(msg),
         }
-        cell.provenance = Provenance::now(Actor::Engine);
-        self.store.update(cell)?;
+        let failed = matches!(cell.state, CellState::Error(_));
+        let mut stands = false;
+        if let Some(answer) = refreshed {
+            let mut cell = cell.clone();
+            let was = cell.value.clone();
+            let outcome = self.settle(&mut cell, answer, Actor::Engine);
+            stands = cell.value == was;
+            self.put(cell);
+            self.tally(&done.name, outcome);
+        } else {
+            cell.provenance = Provenance::now(Actor::Engine);
+        }
+        if failed {
+            self.unsettle(&done.name, Outcome::Failed);
+        } else {
+            self.run_cites.remove(&done.name);
+        }
+        self.store.update(&self.cells[&done.name])?;
         self.touched.insert(done.name.clone());
         if let Some(note) = loose_note {
             self.log(note);
@@ -346,6 +372,10 @@ impl Engine {
             self.cells[&done.name].state.word()
         );
         self.log(entry);
+        if stands {
+            // The answer is what it was, so what reads it is still current.
+            return self.refresh_meta_readers(&done.name);
+        }
         let dependents = self.dependents_of(&done.name);
         self.recompute(dependents)?;
         self.sync_rows(&done.name)
@@ -456,6 +486,7 @@ impl Engine {
             CellState::Queued => self.agent_queue.retain(|n| n != name),
             _ => return Ok(false),
         }
+        self.unsettle(name, Outcome::Stopped);
         let cell = self.cells.get_mut(name).expect("checked above");
         cell.state = CellState::Stale;
         self.store.set_state(cell)?;
@@ -642,6 +673,10 @@ impl Engine {
         };
 
         let is_agent = self.cells[name].kind == CellKind::AgentCall;
+        // Run again outside a refresh, its answer is news of its own.
+        if self.cells[name].refreshing.is_none() {
+            self.untally(name);
+        }
         if is_agent
             && (self.agents_working() >= self.config.max_agents.max(1)
                 || self.agents_paused()
@@ -672,7 +707,9 @@ impl Engine {
         let cell = self.cells.get_mut(name).expect("looked up above");
         cell.state = CellState::Computing;
         // A citation backs one answer; the new run brings its own or none.
-        cell.cite = None;
+        if let Some(cite) = cell.cite.take() {
+            self.run_cites.insert(name.to_string(), cite);
+        }
         self.store.set_state(cell)?;
         self.touched.insert(name.to_string());
 

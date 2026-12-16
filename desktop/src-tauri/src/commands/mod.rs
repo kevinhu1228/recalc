@@ -50,6 +50,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         set_series,
         set_mark,
         dismiss_suggestion,
+        adopt_suggestion,
+        refresh_answers,
+        settle_changes,
         sessions::set_driver,
         set_budget,
         sessions::notify,
@@ -268,6 +271,19 @@ fn apply_undo(engine: &mut Engine, entry: &Undo) -> Result<(Undo, String), Strin
                 engine.set(name, content, by)
             };
             done.map_err(|e| e.to_string())?;
+            Ok((inverse, name.clone()))
+        }
+        Undo::Answer { name, to } => {
+            let now = engine
+                .answer_state(name)
+                .ok_or_else(|| format!("no such cell: {name}"))?;
+            engine
+                .set_answer_state(name, (**to).clone())
+                .map_err(|e| e.to_string())?;
+            let inverse = Undo::Answer {
+                name: name.clone(),
+                to: Box::new(now),
+            };
             Ok((inverse, name.clone()))
         }
         Undo::Insert {
@@ -514,6 +530,53 @@ async fn run_selection(
         .trigger_many(&names, Actor::Human, all.unwrap_or(false));
     board::emit_changes(&app, &mut board);
     Ok(json!({"ran": out.ran, "up_to_date": out.up_to_date, "need_confirm": out.need_confirm}))
+}
+
+/// Ask the agent cells in the selection again, each with its last answer; see
+/// `Engine::refresh_many`.
+#[tauri::command]
+async fn refresh_answers(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    names: Vec<String>,
+) -> Result<Value, String> {
+    let mut board = state.lock();
+    let out = board.engine.refresh_many(&names, Actor::Human);
+    board::emit_changes(&app, &mut board);
+    Ok(json!({"ran": out.ran, "up_to_date": out.up_to_date, "need_confirm": out.need_confirm}))
+}
+
+/// Decide on answers a refresh changed: keep the new ones, or put the old ones
+/// back. One undo step for all of them.
+#[tauri::command]
+async fn settle_changes(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    names: Vec<String>,
+    keep: bool,
+) -> Result<(), String> {
+    let mut board = state.lock();
+    let mut steps = Vec::new();
+    let mut failed = None;
+    for name in names {
+        let was = board.engine.answer_state(&name);
+        let done = if keep {
+            board.engine.keep_change(&name, Actor::Human)
+        } else {
+            board.engine.put_back(&name, Actor::Human)
+        };
+        match (done, was) {
+            (Ok(()), Some(was)) => steps.push(Undo::Answer {
+                name,
+                to: Box::new(was),
+            }),
+            (Err(e), _) => failed = Some(e.to_string()),
+            _ => {}
+        }
+    }
+    board.record(steps);
+    board::emit_changes(&app, &mut board);
+    failed.map_or(Ok(()), Err)
 }
 
 /// Insert or delete rows/columns. Refused while a live session runs:
@@ -847,6 +910,40 @@ async fn set_series(
         .engine
         .set_series(&name, on)
         .map_err(|e| e.to_string())?;
+    board::emit_changes(&app, &mut board);
+    Ok(())
+}
+
+/// Adopt a cell's suggestion. An agent cell takes it as its answer and keeps
+/// its prompt.
+#[tauri::command]
+async fn adopt_suggestion(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    name: String,
+    value: String,
+) -> Result<(), String> {
+    let mut board = state.lock();
+    let was = board.engine.answer_state(&name);
+    let content = board.content_of(&name);
+    let source = board.engine.cell(&name).and_then(|c| c.source.clone());
+    board
+        .engine
+        .adopt_suggestion(&name, &value, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    let kept = source.is_some()
+        && board.engine.cell(&name).and_then(|c| c.source.as_ref()) == source.as_ref();
+    board.record([match was {
+        Some(was) if kept => Undo::Answer {
+            name,
+            to: Box::new(was),
+        },
+        _ => Undo::Edit {
+            name,
+            content,
+            literal: source.is_none(),
+        },
+    }]);
     board::emit_changes(&app, &mut board);
     Ok(())
 }

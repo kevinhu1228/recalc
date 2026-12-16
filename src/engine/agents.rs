@@ -505,6 +505,9 @@ impl Engine {
                 ));
             }
         }
+        if !live {
+            task.push_str(&self.last_answer_note(name).unwrap_or_default());
+        }
         task.push_str(&agent::footer(name, &call.agent, live, tools));
         task
     }

@@ -2,6 +2,7 @@
 
 import { renderProse } from "./prose.js";
 import { a1Coord, a1Name, rectLabel } from "./a1.js";
+import { renderChange } from "./changes.js";
 import type { MenuEntry } from "./chrome.js";
 import { showContextMenu } from "./chrome.js";
 import { firstLine, valueClass } from "./grid.js";
@@ -30,6 +31,7 @@ export interface InspectorHandlers {
   addQuestionColumn(): void;
   answerTypeSelection(): void;
   runColumn(): void;
+  settleSelected(keep: boolean): void;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -112,6 +114,7 @@ export function renderInspector() {
     return;
   }
   if (!cell.decision && !question) renderActions(body, cell);
+  renderBefore(body, cell);
   if (cell.decision) {
     renderDecision(body, cell);
   } else if (isRunnable(cell.kind)) {
@@ -881,6 +884,23 @@ function renderDecision(body: HTMLElement, cell: Cell) {
   body.appendChild(hint(rec === null ? "Press the option's number, or click it." : "Press the option's number, or Enter for the recommended one."));
 }
 
+/** What a refresh changed here, to keep or put back. */
+function renderBefore(body: HTMLElement, cell: Cell) {
+  if (!cell.before || cell.refreshing) return;
+  const box = document.createElement("div");
+  box.className = "notice changed";
+  const head = document.createElement("div");
+  head.textContent = "A refresh changed this answer:";
+  const acts = document.createElement("div");
+  acts.className = "acts";
+  acts.append(
+    button("Keep", () => handlers.settleSelected(true), "Accept the new answer (⌥⌘K)", "small"),
+    button("Put back", () => handlers.settleSelected(false), "Return to the old answer and its passage (⌥⌘B)", "small"),
+  );
+  box.append(head, renderChange(cell), acts);
+  body.appendChild(box);
+}
+
 function renderSuggestions(body: HTMLElement, cell: Cell) {
   if (cell.pending_suggestions.length === 0) return;
   const box = document.createElement("div");
@@ -896,7 +916,7 @@ function renderSuggestions(body: HTMLElement, cell: Cell) {
     line.className = "diff";
     line.textContent = `${actorShort(s.from)}: ${firstLine(s.value)}${s.note ? ` · ${s.note}` : ""}`;
     if (verified || !isAgent(cell.def_by ?? "")) {
-      line.appendChild(smallButton("Adopt", () => handlers.run(api.setCell(cell.name, s.value))));
+      line.appendChild(smallButton("Adopt", () => handlers.run(api.adoptSuggestion(cell.name, s.value))));
       line.appendChild(smallButton("Turn down", () => handlers.run(api.dismissSuggestion(cell.name, s.value))));
     }
     box.appendChild(line);

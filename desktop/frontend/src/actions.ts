@@ -25,6 +25,9 @@ export interface ActionCtx {
   newCell(): void;
   runSelected(): void;
   runSelection(): void;
+  refreshAnswers(): void;
+  nextChange(): void;
+  settleSelected(keep: boolean): void;
   driverAnswer(): void;
   /** The board's ! cells, for the palette: "Run normalize_dates". */
   boardScripts(): Array<{ label: string; note: string; run: () => void }>;
@@ -102,6 +105,7 @@ export function initActions(ctx: ActionCtx) {
     const c = board.active;
     return c !== null && isRunnable(c.kind);
   };
+  const anyChanged = () => board.selectedNames().some((n) => board.get(n)?.before && !board.get(n)?.refreshing);
   const anyAgent = () => board.selectedNames().some((n) => board.get(n)?.kind === "agent_call");
   const anyRunnable = () => board.selectedNames().some((n) => {
     const c = board.get(n);
@@ -236,6 +240,14 @@ export function initActions(ctx: ActionCtx) {
       run: ctx.runColumn,
     },
     {
+      id: "cell.refresh",
+      menu: "Cell",
+      label: "Refresh Answers…",
+      title: "Ask the agents again and see which answers changed. Each gets its last answer to confirm or correct; you keep the new one or put the old one back",
+      enabled: () => board.everywhere().some((c) => c.kind === "agent_call" && c.value !== ""),
+      run: ctx.refreshAnswers,
+    },
+    {
       id: "cell.stop",
       menu: "Cell",
       label: "Stop",
@@ -283,6 +295,33 @@ export function initActions(ctx: ActionCtx) {
       shortcut: "⌥⌘R",
       title: "Check unverified answers one at a time, column by column: V verifies, F flags, J skips, K goes back, Esc stops",
       run: ctx.startReview,
+    },
+    {
+      id: "cell.next_change",
+      menu: "Cell",
+      label: "Next Changed Answer",
+      shortcut: "⌥⌘J",
+      title: "Jump to the next answer a refresh changed",
+      enabled: () => board.everywhere().some((c) => c.before),
+      run: ctx.nextChange,
+    },
+    {
+      id: "cell.keep_change",
+      menu: "Cell",
+      label: "Keep New Answer",
+      shortcut: "⌥⌘K",
+      title: "Accept the answers a refresh changed in the selection",
+      enabled: anyChanged,
+      run: () => ctx.settleSelected(true),
+    },
+    {
+      id: "cell.put_back",
+      menu: "Cell",
+      label: "Put Back Old Answer",
+      shortcut: "⌥⌘B",
+      title: "Turn down the answers a refresh changed in the selection; the old answer and its passage return",
+      enabled: anyChanged,
+      run: () => ctx.settleSelected(false),
     },
     {
       id: "cell.add_column",

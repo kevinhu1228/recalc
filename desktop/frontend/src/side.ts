@@ -3,6 +3,7 @@
 // their cell changes.
 
 import { a1Coord, a1Name } from "./a1.js";
+import { changed, counts, keep, putBack, renderChange, summary } from "./changes.js";
 import { feed, feedRow, tickFeed } from "./activity.js";
 import { cellFace, getLayout, setLayout } from "./grid.js";
 import type { Snooze } from "./grid.js";
@@ -251,10 +252,11 @@ const KIND_WORD: Record<NeedKind, string> = {
   done: "finished",
   cite: "citation not found",
   waiting: "session waiting",
+  change: "answers changed",
 };
 
 function noteNews() {
-  const now = needs();
+  const now = needs().filter((n) => n.kind !== "change" || !counts()?.running);
   const key = (n: Need) => `${n.kind}:${n.cell.name}:${n.since}`;
   const fresh = now.filter((n) => !announced.has(key(n)));
   for (const n of fresh) announced.add(key(n));
@@ -274,7 +276,9 @@ function flushNews() {
   if (news.length === 0 || document.hasFocus()) return;
   const first = news[0];
   const finished = news.every((n) => n.kind === "done");
-  const title = finished
+  const title = news.length === 1 && first.kind === "change"
+    ? "The refresh is done"
+    : finished
     ? news.length === 1
       ? `${first.cell.name} finished`
       : `${news.length} answers finished`
@@ -352,7 +356,8 @@ export function renderTray() {
 
 /** Render key for the needs-you rows. Excludes wait times; tickTray updates those in place. */
 function needsKey(): string {
-  const parts: string[] = [`decisions|${shelfOpen}`];
+  const parts: string[] = [`decisions|${shelfOpen}|${allChanges}|${dismissed}|${board.refresh?.at ?? 0}|${summary()}`];
+  for (const c of changed()) parts.push(`c|${c.name}|${c.value}|${c.before!.value}|${c.cite?.quote ?? ""}|${about(c)}`);
   for (const n of needs()) {
     const d = n.kind === "ask" ? n.cell.decision : null;
     const opts = d ? `${d.options.map((o) => `${o.label}\u0001${o.preview ?? ""}`).join("\u0002")}|${d.recommended ?? ""}|${d.asker}` : "";
@@ -527,7 +532,7 @@ export function driverBoardChanged() {
 
 // ---- the needs-you queue ----
 
-export type NeedKind = "ask" | "suggest" | "stale" | "error" | "flag" | "done" | "cite" | "waiting";
+export type NeedKind = "ask" | "suggest" | "stale" | "error" | "flag" | "done" | "cite" | "waiting" | "change";
 
 export interface Need {
   kind: NeedKind;
@@ -546,6 +551,7 @@ const GLYPH: Record<NeedKind | "run" | "queue" | "session", string> = {
   done: "✓",
   cite: "\u201d",
   waiting: "❯",
+  change: "\u0394",
   run: "●",
   queue: "○",
   session: "●",
@@ -606,6 +612,9 @@ function allNeeds(): Need[] {
       out.push({ kind: "waiting", cell: c, text: "Its session is at the prompt: it finished, or it's asking you something in its terminal", since: 0 });
     }
   }
+  // One need for the whole refresh; its rows list each change.
+  const moved = changed();
+  if (moved.length) out.push({ kind: "change", cell: moved[0], text: summary(), since: Math.min(...moved.map((c) => c.provenance.at)) });
   out.push(...unseenNeeds());
   // Oldest first so new rows append and don't shift rows under the pointer.
   const at = (n: Need) => n.since || firstListed(n);
@@ -635,6 +644,9 @@ export function unseen(): Cell[] {
         c.provenance.at > board.openedAt &&
         c.provenance.at > (board.seen.get(board.full(c.name)) ?? 0) &&
         c.mark?.kind !== "verified" &&
+        // A refresh reports its own answers.
+        !c.before &&
+        !board.refresh?.cells[board.full(c.name)] &&
         c.name !== board.selection.active,
     )
     .sort((a, b) => a.provenance.at - b.provenance.at);
@@ -711,13 +723,118 @@ export function returnLabel(until: number, now = Date.now()): string {
 }
 
 let shelfOpen = false;
+/** Changes listed before "Show all", and whether that was pressed. */
+const CHANGE_ROWS = 20;
+let allChanges = false;
+/** The refresh (by start time) whose summary was dismissed. */
+let dismissed = 0;
+
+/** How the last refresh went, then each change to decide on. */
+function renderRefresh(box: HTMLElement, listed: boolean): boolean {
+  const cells = listed ? changed() : [];
+  const c = counts();
+  if (!cells.length && (!c || dismissed === board.refresh!.at || !summary())) return false;
+  box.appendChild(groupHead(c?.running ? "refreshing" : "refreshed"));
+  const head = document.createElement("div");
+  head.className = "tray-row refresh-head";
+  const text = document.createElement("span");
+  text.className = "refresh-summary";
+  text.textContent = capital(summary());
+  head.appendChild(text);
+  const act = (label: string, title: string, run: () => Promise<unknown>) => {
+    const b = document.createElement("button");
+    b.className = "act small";
+    b.textContent = label;
+    b.title = title;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      b.disabled = true;
+      void run().catch(onError).finally(() => (b.disabled = false));
+    };
+    return b;
+  };
+  if (cells.length) {
+    if (cells.length > 1 && !c?.running) {
+      head.appendChild(act(`Keep all ${cells.length}`, "Accept every new answer listed here; Undo brings the review back", () => keep(cells)));
+    }
+    const n = { kind: "change", cell: cells[0], text: summary(), since: 0 } satisfies Need;
+    if (!c?.running) {
+      const zz = document.createElement("button");
+      zz.className = "zz";
+      zz.textContent = "Later";
+      zz.title = "Put this review aside for an hour, until tomorrow, or until the first cell changes";
+      zz.onclick = () => openSnoozeMenu(zz, n);
+      head.appendChild(zz);
+    }
+  } else if (!c?.running) {
+    head.appendChild(act("Dismiss", "Stop showing how the refresh went", async () => {
+      dismissed = board.refresh?.at ?? 0;
+      renderTray();
+    }));
+  }
+  box.appendChild(head);
+  for (const cell of allChanges ? cells : cells.slice(0, CHANGE_ROWS)) {
+    const row = document.createElement("div");
+    row.className = "tray-row clickable need need-change";
+    row.dataset.name = cell.name;
+    const g = document.createElement("span");
+    g.className = "glyph";
+    g.textContent = GLYPH.change;
+    const body = document.createElement("div");
+    body.className = "need-body";
+    const top = document.createElement("div");
+    top.className = "need-head";
+    const name = document.createElement("span");
+    name.className = "need-cell";
+    name.textContent = cell.name;
+    const asks = document.createElement("span");
+    asks.className = "change-about";
+    asks.textContent = about(cell);
+    asks.title = asks.textContent;
+    top.append(name, asks);
+    const acts = document.createElement("div");
+    acts.className = "need-acts";
+    acts.append(
+      act("Keep", "Accept the new answer", () => keep([cell])),
+      act("Put back", "Return to the old answer and its passage", () => putBack([cell])),
+    );
+    if (cell.cite) {
+      acts.append(act("Show source", "Open the document beside the grid to check the new answer", async () => {
+        onSelect(cell.name);
+        showTray("source");
+      }));
+    }
+    body.append(top, renderChange(cell), acts);
+    row.append(g, body);
+    box.appendChild(row);
+  }
+  if (!allChanges && cells.length > CHANGE_ROWS) {
+    const foot = document.createElement("div");
+    foot.className = "tray-row tray-foot";
+    foot.appendChild(act(`Show all ${cells.length}`, "List every change", async () => {
+      allChanges = true;
+      renderTray();
+    }));
+    box.appendChild(foot);
+  }
+  return true;
+}
+
+/** The row and question a cell answers: "acme.md · Renewal". */
+function about(cell: Cell): string {
+  const co = a1Coord(cell.name);
+  if (!co) return "";
+  const of = (c: number, r: number) => (c === co[0] && r === co[1] ? "" : firstLineOf(board.get(a1Name(c, r))?.value ?? ""));
+  return [of(1, co[1]), of(co[0], 1)].filter(Boolean).join(" · ");
+}
 
 function renderNeedsYou(box: HTMLElement) {
   const all = needs();
-  const list = all.filter((n) => n.kind !== "done");
+  const list = all.filter((n) => n.kind !== "done" && n.kind !== "change");
+  const refreshed = renderRefresh(box, all.some((n) => n.kind === "change"));
   const news = all.filter((n) => n.kind === "done");
   const busy = working();
-  if (list.length === 0 && busy.length === 0) {
+  if (list.length === 0 && busy.length === 0 && !refreshed) {
     const row = document.createElement("div");
     row.className = "tray-row";
     row.textContent = "Nothing needs you right now";
@@ -902,7 +1019,7 @@ function needRow(n: Need): HTMLElement {
   const g = document.createElement("span");
   g.className = "glyph";
   g.textContent = GLYPH[n.kind];
-  g.title = { ask: "A question for you", suggest: "A suggested value waiting for you", stale: "Inputs this session was given have changed", error: "An error", flag: "Flagged for a look", done: "Finished since you last looked", cite: "A citation whose passage isn't in its document", waiting: "A live session sitting at its prompt" }[n.kind];
+  g.title = { ask: "A question for you", suggest: "A suggested value waiting for you", stale: "Inputs this session was given have changed", error: "An error", flag: "Flagged for a look", done: "Finished since you last looked", cite: "A citation whose passage isn't in its document", waiting: "A live session sitting at its prompt", change: "Answers a refresh changed" }[n.kind];
   const head = document.createElement("div");
   head.className = "need-head";
   const who = document.createElement("span");
@@ -1011,7 +1128,7 @@ function needActions(n: Need): HTMLElement {
     }
     case "suggest": {
       const s = c.pending_suggestions[c.pending_suggestions.length - 1];
-      act("Adopt", `Write ${firstLineOf(s.value)} into ${c.name}`, () => api.setCell(c.name, s.value));
+      act("Adopt", `Write ${firstLineOf(s.value)} into ${c.name}`, () => api.adoptSuggestion(c.name, s.value));
       act("Turn down", `Keep ${c.name} as it is and drop this suggestion`, () => api.dismissSuggestion(c.name, s.value));
       break;
     }

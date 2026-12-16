@@ -247,6 +247,7 @@ impl Engine {
                         from: prov.by,
                         note,
                         at: prov.at,
+                        cite: None,
                     });
                     cell.decision = None;
                     cell.state = CellState::Ok;

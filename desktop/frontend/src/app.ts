@@ -3,6 +3,7 @@
 
 import { a1Coord, a1Name, colLetters, rectLabel } from "./a1.js";
 import * as actions from "./actions.js";
+import * as changes from "./changes.js";
 import * as chrome from "./chrome.js";
 import * as editor from "./editor.js";
 import * as grid from "./grid.js";
@@ -259,6 +260,72 @@ function runSelected() {
 
 function runSelection() {
   return runNames(board.selectedNames());
+}
+
+/** Ask agents again: the selected answers when several are selected, else every
+ * answer on this sheet and among the named cells. */
+async function refreshAnswers() {
+  const answered = (n: string) => {
+    const c = board.get(n);
+    const k = c ? stateKind(c.state) : "";
+    return c?.kind === "agent_call" && c.value !== "" && k !== "computing" && k !== "queued" && k !== "awaiting";
+  };
+  let names = board.selectedNames().filter(answered);
+  if (board.selectedNames().length < 2 || !names.length) names = [...board.cells.keys()].filter(answered);
+  if (!names.length) {
+    flash = "No answers to refresh here yet: run the agent cells first";
+    flashIsError = false;
+    inspector.renderInspector();
+    return;
+  }
+  const groups = new Map<number, chrome.RefreshGroup>();
+  for (const n of names) {
+    const co = a1Coord(n);
+    const col = co ? co[0] : 0;
+    const head = co ? board.get(a1Name(col, 1)) : undefined;
+    const label = !co ? "Named cells" : head?.kind === "literal" && head.value ? head.value.split("\n")[0] : `Column ${colLetters(col)}`;
+    const g = groups.get(col) ?? { label, names: [], verified: 0 };
+    g.names.push(n);
+    if (board.get(n)?.mark?.kind === "verified") g.verified++;
+    groups.set(col, g);
+  }
+  const avg = averageCost();
+  const picked = await chrome.pickRefresh(
+    [...groups].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity)).map(([, g]) => g),
+    (n) => (avg === null || !n ? "" : `About ${costLabel(avg * n)} at this board's average of ${costLabel(avg)} a run.`),
+  );
+  if (!picked?.length) return;
+  await run(
+    api.refreshAnswers(picked).then((out) => {
+      flash = `Refreshing ${out.ran.length} answer${out.ran.length === 1 ? "" : "s"}; what changes is listed under Needs You`;
+      flashIsError = false;
+      side.showTray("decisions");
+      inspector.renderInspector();
+    }),
+  );
+}
+
+function nextChange() {
+  const all = changes.changed();
+  if (!all.length) return;
+  const at = all.findIndex((c) => c.name === board.selection.active);
+  goTo(all[(at + 1) % all.length].name);
+}
+
+function goTo(name: string) {
+  select(name);
+  grid.scrollIntoView(name);
+}
+
+/** Keep or put back the changes selected, then move to the next one. */
+function settleSelected(keep: boolean) {
+  const cells = board.selectedNames().map((n) => board.get(n)).filter((c): c is Cell => !!c?.before && !c.refreshing);
+  if (!cells.length) return;
+  const all = changes.changed();
+  const last = all.findIndex((c) => c.name === cells[cells.length - 1].name);
+  const gone = new Set(cells.map((c) => c.name));
+  const next = [...all.slice(last + 1), ...all].find((c) => !gone.has(c.name));
+  void run((keep ? changes.keep(cells) : changes.putBack(cells)).then(() => next && goTo(next.name)));
 }
 
 /** The board's ! cells, as the palette lists them: running one is choosing it
@@ -1332,7 +1399,8 @@ function contextMenu(x: number, y: number) {
   const busy = cell && (stateKind(cell.state) === "computing" || stateKind(cell.state) === "queued");
   chrome.showContextMenu(x, y, [
     busy ? entry("cell.stop") : multi ? entry("cell.run_selection") : entry("cell.run"),
-    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.driver_answer")] : []),
+    ...(board.selectedNames().some((n) => board.get(n)?.kind === "agent_call") ? [entry("cell.refresh"), entry("cell.driver_answer")] : []),
+    ...(board.selectedNames().some((n) => board.get(n)?.before) ? [null, entry("cell.keep_change"), entry("cell.put_back"), null] : []),
     cell?.kind === "agent_call" ? entry("agent.session") : entry("cell.terminal"),
     null,
     { label: "Copy", shortcut: "⌘C", run: () => document.execCommand("copy") },
@@ -1371,6 +1439,7 @@ function headerMenu(x: number, y: number, axis: "rows" | "cols", index: number) 
       ? [entry("edit.insert_row"), entry("edit.insert_row_below"), entry("edit.delete_rows"), null, entry("format.header"), entry("format.more"), entry("cell.run_selection"), entry("view.freeze")]
       : [
           entry("cell.run_column"),
+          entry("cell.refresh"),
           entry("cell.add_column"),
           null,
           entry("edit.sort_asc"),
@@ -1435,6 +1504,7 @@ editor.initEditor({
 
 inspector.initInspector({
   runColumn,
+  settleSelected,
   flash: () => (flash ? { text: flash, error: flashIsError } : null),
   review: reviewStatus,
   endReview: () => endReview(),
@@ -1480,6 +1550,9 @@ actions.initActions({
   newCell,
   runSelected,
   runSelection,
+  refreshAnswers: () => void refreshAnswers(),
+  nextChange,
+  settleSelected,
   driverAnswer,
   driverRunning: side.driverRunning,
   boardScripts,

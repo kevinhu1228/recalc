@@ -2,7 +2,7 @@
 //! the snapshots the webview draws. Mutations are engine calls (`commands`).
 
 use crate::pty;
-use recalc::engine::{Axis, Engine, Removed};
+use recalc::engine::{AnswerState, Axis, Engine, Removed};
 use recalc::model::{Actor, Cell, CellKind};
 use recalc::store::Watch;
 use serde_json::{json, Value};
@@ -106,6 +106,9 @@ pub enum Undo {
         sheet: Option<String>,
         moves: Vec<(u32, u32)>,
     },
+    /// Return an `@` cell's answer to how it stood, with the old answer it
+    /// was being compared with: the inverse of a review decision.
+    Answer { name: String, to: Box<AnswerState> },
     /// One command's steps, undone together. Applied last to first.
     Group(Vec<Undo>),
 }
@@ -114,7 +117,7 @@ impl Undo {
     /// Whether applying this moves cells to new addresses.
     pub fn is_structural(&self) -> bool {
         match self {
-            Undo::Edit { .. } => false,
+            Undo::Edit { .. } | Undo::Answer { .. } => false,
             Undo::Group(steps) => steps.iter().any(Undo::is_structural),
             _ => true,
         }
@@ -245,6 +248,7 @@ fn envelope(board: &Board, full: bool, cells: Vec<Value>, removed: Vec<String>) 
         "full": full,
         "cells": cells,
         "removed": removed,
+        "refresh": board.engine.last_refresh(),
         "activity": board.engine.activity().rev().take(50).collect::<Vec<_>>(),
         "agents": {
             "running": running,

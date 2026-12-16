@@ -58,6 +58,12 @@ impl Engine {
                         let dependents = self.dependents_of(name);
                         self.recompute(dependents)
                     }
+                } else if mirror.refreshing.is_some()
+                    && disk.refreshing.is_none()
+                    && disk.state == CellState::Ok
+                {
+                    self.log_outside_write(&disk);
+                    self.adopt_settled(name, disk)
                 } else if disk.value != mirror.value {
                     // A sibling writes the value file, then its meta; between the two its write
                     // looks raw. Look again.
@@ -99,6 +105,10 @@ impl Engine {
                     if matches!(mirror.state, CellState::Computing | CellState::Queued) && held_here
                     {
                         disk.state = mirror.state;
+                        disk.refreshing = mirror.refreshing;
+                    } else if disk.refreshing.is_some() && mirror.refreshing.is_none() {
+                        // A refresh another process asked for, to run here.
+                        self.tally(name, Outcome::Running);
                     }
                     let review_moved = disk.mark != mirror.mark || disk.cite != mirror.cite;
                     self.put(disk);
@@ -178,6 +188,8 @@ impl Engine {
         });
         cell.deps = deps;
         cell.confirmed = false;
+        cell.before = None;
+        cell.refreshing = None;
         self.bump_gen(&name);
         if let Some(path) = self.find_cycle(&name, &cell.deps) {
             cell.state = CellState::Error(format!("cycle: {}", path.join(" -> ")));
@@ -238,6 +250,7 @@ impl Engine {
                     from: prov.by,
                     note: None,
                     at: prov.at,
+                    cite: None,
                 });
             }
             // Restore the computed value; the suggestion rides in meta.

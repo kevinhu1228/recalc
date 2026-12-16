@@ -249,6 +249,15 @@ To go through many answers:
 - **The Inspector** counts answered, verified, flagged, running, and queued cells in a selection.
 - **The View menu** filters the sheet to flagged, unverified, errored, or running rows. Filter to This Value and Filter Column… narrow it to rows where a column holds a value you pick, and filters on several columns combine.
 
+**Refreshing a finished board.** When the documents or data have changed, select the answers (or nothing, for the whole sheet) and choose Cell → Refresh Answers…. Pick the question columns to ask again. Each agent looks again with its last answer in hand, and either confirms it or corrects it.
+
+- **What changed is listed in Needs You,** with the differing words marked, and the old and new passages when the citation moved. Changed cells carry a Δ in the grid.
+- **Keep** (⌥⌘K) accepts the new answer and **Put Back** (⌥⌘B) returns the old one with its passage. Next Changed Answer (⌥⌘J) moves through them, and Undo reopens a decision.
+- **New answers are in the cells straight away,** so formulas and agents that read them follow. Put Back makes them follow the old answer again.
+- **Verified cells are asked too, but not replaced.** A different answer waits as a suggestion.
+
+An agent shown its last answer can agree with a mistake, so a refresh finds what changed; it isn't a second opinion. For that, use Run.
+
 **Editing an agent's cell.** recalc doesn't silently overwrite the agent's work. It asks what you meant: suggest the change to the agent, pin your value, or override once.
 
 **When you're done,** File → Export CSV… or Export Excel Workbook… writes the table. The workbook keeps formats, with each citation and mark as a cell note. Edit → Copy as Markdown Table (⇧⌘C) copies the selection for a memo.

@@ -62,6 +62,15 @@ export interface Suggestion {
   from: string;
   note?: string;
   at: number;
+  /** The passage behind the suggested answer. */
+  cite?: Cite;
+}
+
+/** An answer as it was before a refresh changed it. Mirrors model::Before. */
+export interface Before {
+  value: string;
+  cite?: Cite;
+  provenance: Provenance;
 }
 
 export type MarkKind = "verified" | "flagged";
@@ -160,6 +169,10 @@ export interface Cell {
   session_id: string | null;
   provenance: Provenance;
   // grafted on by the snapshot, or sent only when set
+  /** The answer a refresh replaced, until a person keeps the new one or puts it back. */
+  before?: Before;
+  /** Set while a refresh of this cell is queued or running. */
+  refreshing?: { at: number };
   /** What a streaming agent run is doing now, e.g. "Bash cargo test". */
   activity?: string;
   spark?: number[];
@@ -193,6 +206,13 @@ export interface Snapshot {
   removed: string[];
   activity: ActivityEntry[];
   agents: AgentLoad;
+  /** The last refresh since the board opened, by full cell name. */
+  refresh?: Refresh | null;
+}
+
+export interface Refresh {
+  at: number;
+  cells: Record<string, "running" | "unchanged" | "changed" | "held" | "failed" | "stopped">;
 }
 
 /** A line of the board's activity log, newest first in a snapshot. `by` is

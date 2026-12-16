@@ -3,7 +3,7 @@
 // Nothing here talks to the backend; app.ts feeds snapshots in.
 
 import { a1Coord, rect, rectNames } from "./a1.js";
-import type { ActivityEntry, AgentLoad, Cell, Snapshot } from "./types.js";
+import type { ActivityEntry, AgentLoad, Cell, Refresh, Snapshot } from "./types.js";
 
 export interface Selection {
   /** The active cell (A1 or named); null when nothing is selected. */
@@ -44,6 +44,7 @@ class Board {
   cells = new Map<string, Cell>();
   activity: ActivityEntry[] = [];
   agents: AgentLoad = { running: 0, queued: 0, max: 1 };
+  refresh: Refresh | null = null;
   /** Cells whose value differed from the previous snapshot: the pulse. */
   pulsed = new Set<string>();
   /** When each working cell was first seen computing or queued (ms since
@@ -67,6 +68,7 @@ class Board {
     this.dir = snap.dir;
     this.activity = snap.activity;
     this.agents = snap.agents;
+    this.refresh = snap.refresh ?? null;
     if (snap.sheets) this.sheets = snap.sheets;
     if (boardChanged || (this.sheet !== null && !this.sheets.others.includes(this.sheet))) this.sheet = null;
     this.pulsed = new Set();

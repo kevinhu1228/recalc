@@ -4805,3 +4805,362 @@ fn a_dead_sessions_status_doesnt_block_a_move() {
         assert!(err.to_string().contains("live session"), "{err}");
     }
 }
+
+// ---- refresh and review ----
+
+/// A board whose agent `w` prints `<cell>.txt` from the board's folder.
+fn refresh_board() -> (tempfile::TempDir, Engine) {
+    engine_with_agents("[agents]\nw = \"cat $RECALC_AGENT.txt\"\n")
+}
+
+fn says(dir: &tempfile::TempDir, cell: &str, answer: &str) {
+    std::fs::write(dir.path().join(format!("{cell}.txt")), answer).unwrap();
+}
+
+async fn refresh(e: &mut Engine, names: &[&str]) -> RunSelection {
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let out = e.refresh_many(&names, Actor::Human);
+    e.drain().await.unwrap();
+    out
+}
+
+fn outcome(e: &Engine, name: &str) -> Outcome {
+    e.last_refresh().unwrap().cells[name]
+}
+
+fn passage(file: &str, quote: &str) -> Cite {
+    Cite {
+        file: file.into(),
+        quote: quote.into(),
+        location: None,
+        by: Actor::Agent("w".into()),
+        at: 1,
+        found: None,
+    }
+}
+
+fn mark(kind: crate::model::MarkKind) -> Option<crate::model::Mark> {
+    Some(crate::model::Mark {
+        kind,
+        note: None,
+        by: Actor::Human,
+        at: 1,
+    })
+}
+
+#[test]
+fn answers_that_only_look_different_are_the_same() {
+    use super::refresh::same_answer as same;
+    assert!(same(
+        "It runs **two years**.\n",
+        "it runs two  years\u{2028}".trim()
+    ));
+    assert!(same("the parties\u{2019} notice", "The parties' notice."));
+    assert!(same("# Term\n* one\n* two", "Term\n- one\n- two"));
+    for (a, b) in [
+        ("30 days", "60 days"),
+        ("-5", "5"),
+        ("- 5", "5"),
+        ("C#", "C"),
+        ("a_b", "ab"),
+        ("10*3", "103"),
+        ("#1", "1"),
+        ("", "Yes"),
+        ("1.5", "15"),
+    ] {
+        assert!(!same(a, b), "{a:?} and {b:?} differ");
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_keeps_what_stands_and_sets_the_old_answer_beside_a_new_one() {
+    let (dir, mut e) = refresh_board();
+    std::fs::write(dir.path().join("a.md"), "Notice is 30 days.").unwrap();
+    for n in ["B2", "B3", "B4"] {
+        says(&dir, n, "30 days");
+        e.set(n, "@w('Notice?')", Actor::Cli).unwrap();
+    }
+    e.set("sum", "= {B2} & '/' & {B3}", Actor::Cli).unwrap();
+    e.set("next", "@w('So? {B2}')", Actor::Cli).unwrap();
+    says(&dir, "next", "fine");
+    // Nothing to compare the first time: an ordinary run.
+    refresh(&mut e, &["B2", "B3", "next"]).await;
+    assert!(e.cell("B2").unwrap().before.is_none());
+    assert!(e.last_refresh().is_none());
+    e.set_cite("B2", Some(passage("a.md", "Notice is 30 days")))
+        .unwrap();
+    e.set_cite("B3", Some(passage("a.md", "Notice is 30 days")))
+        .unwrap();
+    let first = e.cell("B3").unwrap().provenance.clone();
+
+    // Same words dressed up: the old text and passage stay, readers are current.
+    says(&dir, "B2", "**30 Days.**");
+    says(&dir, "B3", "60 days");
+    refresh(&mut e, &["B2"]).await;
+    let b2 = e.cell("B2").unwrap();
+    assert_eq!(b2.value, "30 days");
+    assert_eq!(b2.cite.as_ref().unwrap().found, Some(true));
+    assert!(b2.before.is_none() && b2.refreshing.is_none());
+    assert_eq!(outcome(&e, "B2"), Outcome::Unchanged);
+    assert_eq!(e.cell("next").unwrap().state, CellState::Ok);
+
+    refresh(&mut e, &["B3"]).await;
+    let b3 = e.cell("B3").unwrap();
+    assert_eq!(b3.value, "60 days");
+    assert!(b3.cite.is_none(), "the old passage doesn't back it");
+    let before = b3.before.clone().unwrap();
+    assert_eq!(before.value, "30 days");
+    assert_eq!(before.cite.unwrap().file, "a.md");
+    assert_eq!(before.provenance, first);
+    assert_eq!(outcome(&e, "B3"), Outcome::Changed);
+    assert_eq!(value(&e, "sum"), "30 days/60 days");
+
+    // It survives a restart, and Put Back brings all of it back.
+    drop(e);
+    let mut e = Engine::open(dir.path()).unwrap();
+    assert_eq!(
+        e.cell("B3").unwrap().before.as_ref().unwrap().value,
+        "30 days"
+    );
+    e.put_back("B3", Actor::Human).unwrap();
+    let b3 = e.cell("B3").unwrap();
+    assert_eq!((b3.value.as_str(), &b3.provenance), ("30 days", &first));
+    assert_eq!(b3.cite.as_ref().unwrap().quote, "Notice is 30 days");
+    assert!(b3.before.is_none());
+    assert_eq!(value(&e, "sum"), "30 days/30 days");
+    assert!(e.put_back("B3", Actor::Human).is_err());
+    assert!(e.keep_change("B2", Actor::Human).is_err());
+}
+
+#[tokio::test]
+async fn a_second_refresh_compares_with_the_answer_last_reviewed() {
+    let (dir, mut e) = refresh_board();
+    says(&dir, "B2", "one");
+    e.set("B2", "@w('q')", Actor::Cli).unwrap();
+    e.set("copy", "= {B2}", Actor::Cli).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    says(&dir, "B2", "two");
+    refresh(&mut e, &["B2"]).await;
+    says(&dir, "B2", "three");
+    refresh(&mut e, &["B2"]).await;
+    assert_eq!(e.cell("B2").unwrap().before.as_ref().unwrap().value, "one");
+    // Back to where it started: nothing to review, and readers follow.
+    says(&dir, "B2", "One.");
+    refresh(&mut e, &["B2"]).await;
+    let c = e.cell("B2").unwrap();
+    assert_eq!((c.value.as_str(), c.before.is_none()), ("one", true));
+    assert_eq!(value(&e, "copy"), "one");
+    // Undo of a decision returns to the open review.
+    says(&dir, "B2", "four");
+    refresh(&mut e, &["B2"]).await;
+    let open = e.answer_state("B2").unwrap();
+    e.put_back("B2", Actor::Human).unwrap();
+    assert_eq!(value(&e, "copy"), "one");
+    e.set_answer_state("B2", open).unwrap();
+    let c = e.cell("B2").unwrap();
+    assert_eq!(c.before.as_ref().unwrap().value, "one");
+    assert_eq!(value(&e, "copy"), "four");
+    e.keep_change("B2", Actor::Human).unwrap();
+    assert_eq!(value(&e, "B2"), "four");
+    assert!(e.cell("B2").unwrap().before.is_none());
+    // A new question has no old answer to compare with.
+    says(&dir, "B2", "five");
+    refresh(&mut e, &["B2"]).await;
+    e.set("B2", "@w('another question')", Actor::Human).unwrap();
+    assert!(e.cell("B2").unwrap().before.is_none());
+}
+
+#[tokio::test]
+async fn a_refresh_asks_verified_cells_but_holds_what_they_say() {
+    use crate::model::MarkKind::Verified;
+    let (dir, mut e) = refresh_board();
+    std::fs::write(dir.path().join("a.md"), "Cap is 5.").unwrap();
+    says(&dir, "B2", "5");
+    e.set("B2", "@w('cap')", Actor::Cli).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    e.set_cite("B2", Some(passage("a.md", "Cap is 5"))).unwrap();
+    e.set_mark("B2", mark(Verified)).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    assert_eq!(outcome(&e, "B2"), Outcome::Unchanged);
+    says(&dir, "B2", "7");
+    refresh(&mut e, &["B2"]).await;
+    refresh(&mut e, &["B2"]).await; // asked twice, suggested once
+    let c = e.cell("B2").unwrap();
+    assert_eq!((c.value.as_str(), &c.state), ("5", &CellState::Ok));
+    assert_eq!(c.cite.as_ref().unwrap().quote, "Cap is 5");
+    assert!(c.before.is_none() && c.verified());
+    assert_eq!(c.pending_suggestions.len(), 1);
+    assert_eq!(outcome(&e, "B2"), Outcome::Held);
+    // Adopting it keeps the prompt, so the cell can be asked again.
+    e.adopt_suggestion("B2", "7", Actor::Human).unwrap();
+    let c = e.cell("B2").unwrap();
+    assert_eq!(c.value, "7");
+    assert_eq!(c.source.as_deref(), Some("@w('cap')"));
+    assert!(c.pending_suggestions.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_that_fails_or_is_stopped_keeps_the_answer_and_its_passage() {
+    let (dir, mut e) = engine_with_agents(
+        "[agents]\nw = \"cat $RECALC_AGENT.txt\"\nslow = \"sleep 30; echo late\"\n",
+    );
+    std::fs::write(dir.path().join("a.md"), "Cap is 5.").unwrap();
+    says(&dir, "B2", "5");
+    e.set("B2", "@w('cap')", Actor::Cli).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    e.set_cite("B2", Some(passage("a.md", "Cap is 5"))).unwrap();
+    std::fs::remove_file(dir.path().join("B2.txt")).unwrap();
+    for plain in [true, false] {
+        if plain {
+            e.trigger("B2", Actor::Human).unwrap();
+            e.drain().await.unwrap();
+        } else {
+            refresh(&mut e, &["B2"]).await;
+            assert_eq!(outcome(&e, "B2"), Outcome::Failed);
+        }
+        let c = e.cell("B2").unwrap();
+        assert!(matches!(c.state, CellState::Error(_)), "{:?}", c.state);
+        assert_eq!(c.value, "5");
+        assert_eq!(c.cite.as_ref().unwrap().quote, "Cap is 5");
+        assert!(c.before.is_none() && c.refreshing.is_none());
+    }
+    // Stopped mid-run, in this process or with it.
+    let mut meta = e.cell("B2").unwrap().clone();
+    meta.source = Some("@slow('cap')".into());
+    meta.state = CellState::Ok;
+    std::fs::write(dir.path().join(".recalc/defs/B2"), "@slow('cap')").unwrap();
+    e.store.set_state(&meta).unwrap();
+    e.put(meta);
+    e.refresh_many(&["B2".to_string()], Actor::Human);
+    assert_eq!(e.cell("B2").unwrap().state, CellState::Computing);
+    assert!(e.cell("B2").unwrap().cite.is_none());
+    e.stop("B2", Actor::Human).unwrap();
+    let on_disk = e.store.get("B2").unwrap().unwrap();
+    for c in [e.cell("B2").unwrap(), &on_disk] {
+        assert_eq!(c.value, "5");
+        assert_eq!(c.cite.as_ref().unwrap().quote, "Cap is 5");
+        assert!(c.refreshing.is_none());
+    }
+    assert_eq!(outcome(&e, "B2"), Outcome::Stopped);
+    let mut c = on_disk;
+    c.state = CellState::Computing;
+    c.refreshing = Some(crate::model::Refreshing {
+        at: 1,
+        cite: c.cite.take(),
+    });
+    e.store.set_state(&c).unwrap();
+    drop(e);
+    std::fs::create_dir_all(dir.path().join(".recalc/running")).unwrap();
+    std::fs::write(dir.path().join(".recalc/running/B2"), "999999").unwrap();
+    let e = Engine::open(dir.path()).unwrap();
+    let c = e.cell("B2").unwrap();
+    assert_eq!(c.state, CellState::Stale);
+    assert!(c.refreshing.is_none());
+    assert_eq!(c.cite.as_ref().unwrap().quote, "Cap is 5");
+}
+
+#[tokio::test]
+async fn a_refreshed_chain_answers_from_the_new_values() {
+    let (dir, mut e) = engine_with_agents(
+        "[agents]\nw = \"cat $RECALC_AGENT.txt\"\necho = \"cat .recalc/cells/A1\"\n",
+    );
+    says(&dir, "A1", "old");
+    e.set("A1", "@w('q')", Actor::Cli).unwrap();
+    e.set("B1", "@echo('{A1}')", Actor::Cli).unwrap();
+    refresh(&mut e, &["B1", "A1"]).await;
+    assert_eq!(value(&e, "B1"), "old");
+    says(&dir, "A1", "new");
+    refresh(&mut e, &["B1", "A1"]).await;
+    assert_eq!(value(&e, "B1"), "new");
+    assert_eq!(e.cell("B1").unwrap().before.as_ref().unwrap().value, "old");
+    // Putting the first back leaves the one built on it out of date.
+    e.put_back("A1", Actor::Human).unwrap();
+    assert_eq!(e.cell("B1").unwrap().state, CellState::Stale);
+}
+
+#[tokio::test]
+async fn only_a_refresh_hands_the_agent_its_last_answer() {
+    let (dir, mut e) = refresh_board();
+    says(&dir, "B2", "30 days");
+    e.set("B2", "@w('Notice?')", Actor::Cli).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    let call = crate::agent::parse("w('Notice?')").unwrap();
+    assert!(!e
+        .agent_task("B2", &call, false)
+        .contains("Recorded answer:"));
+    e.cells.get_mut("B2").unwrap().refreshing =
+        Some(crate::model::Refreshing { at: 1, cite: None });
+    assert!(e
+        .agent_task("B2", &call, false)
+        .contains("Recorded answer: 30 days"));
+    assert!(!e.agent_task("B2", &call, true).contains("Recorded answer:"));
+    // A flag already asks for another look; "repeat it if right" would undercut it.
+    e.cells.get_mut("B2").unwrap().mark = mark(crate::model::MarkKind::Flagged);
+    let task = e.agent_task("B2", &call, false);
+    assert!(task.contains("flagged") && !task.contains("Recorded answer:"));
+}
+
+#[tokio::test]
+async fn an_agent_that_answers_its_own_cell_during_a_refresh_settles_it() {
+    for verified in [false, true] {
+        for (answer, want) in [
+            ("5.", Outcome::Unchanged),
+            (
+                "7",
+                if verified {
+                    Outcome::Held
+                } else {
+                    Outcome::Changed
+                },
+            ),
+        ] {
+            let (dir, mut e) = engine_with_agents(
+                "[agents]\nw = \"cat $RECALC_AGENT.txt; test -e wait && sleep 1; true\"\n",
+            );
+            says(&dir, "B2", "5");
+            e.set("B2", "@w('cap')", Actor::Cli).unwrap();
+            e.set("next", "@w('{B2}')", Actor::Cli).unwrap();
+            says(&dir, "next", "x");
+            refresh(&mut e, &["B2", "next"]).await;
+            if verified {
+                e.set_mark("B2", mark(crate::model::MarkKind::Verified))
+                    .unwrap();
+            }
+            std::fs::write(dir.path().join("wait"), "").unwrap();
+            says(&dir, "B2", "I have updated the cell");
+            e.refresh_many(&["B2".to_string()], Actor::Human);
+            // The agent's own `recalc mcp`, a second process on the board.
+            let mut mcp = Engine::open(dir.path()).unwrap();
+            assert!(!mcp.active);
+            mcp.set("B2", answer, Actor::Agent("B2".into())).unwrap();
+            e.reconcile("B2").unwrap();
+            e.drain().await.unwrap();
+            let c = e.cell("B2").unwrap();
+            let shown = if want == Outcome::Changed { "7" } else { "5" };
+            assert_eq!((c.value.as_str(), &c.state), (shown, &CellState::Ok));
+            assert_eq!(outcome(&e, "B2"), want, "verified {verified}, {answer}");
+            assert_eq!(c.before.is_some(), want == Outcome::Changed);
+            assert_eq!(
+                c.pending_suggestions.len(),
+                usize::from(want == Outcome::Held)
+            );
+            assert!(c.refreshing.is_none());
+            e.reconcile("next").unwrap();
+            let next = &e.cell("next").unwrap().state;
+            assert_eq!(*next == CellState::Stale, want == Outcome::Changed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_change_waiting_for_review_moves_with_its_row() {
+    let (dir, mut e) = refresh_board();
+    says(&dir, "B2", "one");
+    e.set("B2", "@w('q')", Actor::Cli).unwrap();
+    refresh(&mut e, &["B2"]).await;
+    says(&dir, "B2", "two");
+    refresh(&mut e, &["B2"]).await;
+    e.insert(None, Axis::Rows, 1, 1, Actor::Human).unwrap();
+    e.put_back("B3", Actor::Human).unwrap();
+    assert_eq!(value(&e, "B3"), "one");
+}
