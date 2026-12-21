@@ -49,3 +49,13 @@ jobs:
           TAURI_CLI: tauri
         run: |
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a dbus-run-session -- node update-install.mjs; else node update-install.mjs; fi
+      - name: What the Linux bundle says when it starts
+        if: failure() && runner.os == 'Linux'
+        working-directory: target/debug/bundle/appimage
+        run: |
+          chmod +x ./*.AppImage
+          mkdir -p /tmp/b && cd /tmp/b
+          (RECALC_BRIDGE=4599 timeout 45 xvfb-run -a dbus-run-session -- "$OLDPWD"/recalc_0.1.0_amd64.AppImage > /tmp/app.log 2>&1 || true) &
+          for i in 5 15 30; do sleep $i; echo "after ${i}s more:"; curl -s -m 5 -i http://127.0.0.1:4599/ready | head -3 || true; done
+          wait
+          tail -60 /tmp/app.log
