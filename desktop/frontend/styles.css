@@ -202,6 +202,9 @@ kbd {
 }
 body:not(.mac) {
   --titlebar-h: 0px;
+  /* No title bar of our own (it's hidden below), so no row for one: with a
+     row too many, every part sits in the row of the part before it. */
+  grid-template-rows: var(--toolbar-h) auto 1fr 4px min(var(--inspector-h), max(35vh, 100vh - 360px)) 24px;
 }
 body:not(.mac) #titlebar {
   display: none;
