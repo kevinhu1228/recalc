@@ -128,7 +128,8 @@ export async function open(dir, { width = 1440, height = 900, dark = false, unse
     try {
       if ((await fetch(`${base}/ready`)).ok) break;
     } catch {}
-    if (i > 100) {
+    // RECALC_START_WAIT: seconds to give a slow machine (20 otherwise).
+    if (i > Number(process.env.RECALC_START_WAIT ?? 20) * 5) {
       app.kill("SIGKILL");
       throw new Error(`the app didn't start:\n${log}`);
     }
