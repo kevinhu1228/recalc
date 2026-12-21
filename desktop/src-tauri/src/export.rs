@@ -1,9 +1,13 @@
-//! Excel export: displayed values, numeric where a number preset applies,
-//! with formatting; a citation or review mark becomes the cell's note.
+//! Excel export: numbers, dates and text as such, with formatting, and
+//! formulas as formulas where Excel has the same ones (the last value beside
+//! each); a citation or review mark becomes the cell's note.
 
 use recalc::engine::Engine;
-use recalc::model::{a1_name, cell_coord, Align, Cell, Fill, Format, MarkKind, NumFormat};
-use rust_xlsxwriter::{Color, Format as XFormat, FormatAlign, Note, Workbook};
+use recalc::expr;
+use recalc::model::{
+    cell_coord, Align, Cell, CellKind, CellState, Fill, Format, MarkKind, NumFormat,
+};
+use rust_xlsxwriter::{Color, Format as XFormat, FormatAlign, Formula, Note, Workbook, Worksheet};
 use std::path::Path;
 
 /// The fills as the light theme paints them.
@@ -93,11 +97,100 @@ fn numeric(cell: &Cell) -> Option<f64> {
         .filter(|c| !matches!(c, ',' | '$' | '%' | ' '))
         .collect();
     let n: f64 = cleaned.parse().ok()?;
-    Some(if num == NumFormat::Percent {
-        n / 100.0
+    // As the grid shows it: 0.125 and 12.5 are both 12.5%, unless the format
+    // says it's a ratio.
+    let ratio = cell.format.as_ref().is_some_and(|f| f.ratio) || n.abs() <= 1.0;
+    Some(
+        if num == NumFormat::Percent && (cell.value.contains('%') || !ratio) {
+            n / 100.0
+        } else {
+            n
+        },
+    )
+}
+
+/// What Excel should hold for a value, and the number format that shows it as
+/// it was written, when the cell has none of its own.
+enum Typed {
+    Num(f64, Option<String>),
+    Bool(bool),
+    Text,
+}
+
+fn typed(cell: &Cell) -> Typed {
+    if let Some(n) = numeric(cell) {
+        return Typed::Num(n, None);
+    }
+    let v = cell.value.trim();
+    if cell.format.as_ref().and_then(|f| f.num) == Some(NumFormat::Text) {
+        return Typed::Text;
+    }
+    if let Some(d) = expr::dates::parse(v).filter(|d| expr::dates::iso(*d) == v) {
+        return Typed::Num(d as f64, Some("yyyy\\-mm\\-dd".into()));
+    }
+    match v {
+        "true" => return Typed::Bool(true),
+        "false" => return Typed::Bool(false),
+        _ => {}
+    }
+    let Some(n) = expr::parse_number(v) else {
+        return Typed::Text;
+    };
+    let digits = v.trim_end_matches('%').split_once('.');
+    let places = digits.map_or(String::new(), |(_, d)| format!(".{}", "0".repeat(d.len())));
+    if v.ends_with('%') {
+        Typed::Num(n, Some(format!("0{places}%")))
+    } else if v.contains('$') {
+        Typed::Num(n, Some(format!("\"$\"#,##0{places}")))
+    } else if v.contains(',') {
+        Typed::Num(n, Some(format!("#,##0{places}")))
+    } else if expr::fmt_num(n) == v {
+        Typed::Num(n, None)
     } else {
-        n
-    })
+        // 007, 1e5: how it's written is part of it.
+        Typed::Text
+    }
+}
+
+/// Write one cell: its formula, if Excel can have it, or its value.
+fn put(
+    sheet: &mut Worksheet,
+    (row, col): (u32, u16),
+    cell: &Cell,
+    tabs: &expr::Tabs,
+) -> Result<(), String> {
+    let own = cell.format.as_ref();
+    let mut look = own.map(|f| xformat(f, &cell.value));
+    let value = typed(cell);
+    if let Typed::Num(_, Some(shown)) = &value {
+        if own.and_then(|f| f.num).is_none_or(|n| n == NumFormat::Date) {
+            look = Some(look.unwrap_or_default().set_num_format(shown));
+        }
+    }
+    let formula = (cell.kind == CellKind::Expr && cell.state == CellState::Ok)
+        .then(|| {
+            expr::for_excel(
+                cell.source.as_deref()?.trim_start().strip_prefix('=')?,
+                tabs,
+            )
+        })
+        .flatten();
+    let look = look.unwrap_or_default();
+    let done = match (formula, value) {
+        (Some(f), v) => {
+            let result = match v {
+                Typed::Num(n, _) => n.to_string(),
+                Typed::Bool(b) => b.to_string().to_uppercase(),
+                Typed::Text => cell.value.clone(),
+            };
+            let f = Formula::new(f).set_result(result);
+            sheet.write_formula_with_format(row, col, f, &look)
+        }
+        (None, Typed::Num(n, _)) => sheet.write_number_with_format(row, col, n, &look),
+        (None, Typed::Bool(b)) => sheet.write_boolean_with_format(row, col, b, &look),
+        (None, Typed::Text) => sheet.write_string_with_format(row, col, &cell.value, &look),
+    };
+    done.map(|_| ()).map_err(|e| format!("{}: {e}", cell.name))
 }
 
 fn note_for(cell: &Cell) -> Option<String> {
@@ -150,6 +243,9 @@ fn frozen(layout: &str) -> (u32, u16) {
     )
 }
 
+/// The worksheet named cells go on, a name and a value in each row.
+const NAMED: &str = "Named cells";
+
 /// Write the board to `path` as .xlsx: a worksheet per sheet (the first
 /// named after the board unless it was renamed), then the named cells
 /// (summaries, counts) on one more.
@@ -162,7 +258,30 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
     } else {
         sheets.first.clone()
     };
-    let tabs = std::iter::once((None, first_name, layout.clone())).chain(
+    let mut named: Vec<&Cell> = engine
+        .all_cells()
+        .filter(|c| cell_coord(&c.name).is_none())
+        .collect();
+    named.sort_by(|a, b| a.name.cmp(&b.name));
+    let tab = |s: &str| {
+        if s.eq_ignore_ascii_case(&sheets.first) {
+            first_name.clone()
+        } else {
+            sheets.find(s).unwrap_or(s).to_string()
+        }
+    };
+    let at = |name: &str| {
+        let i = named.iter().position(|c| c.name == name)?;
+        // One that names a range means its cells, which Excel wouldn't follow.
+        let range = named[i].value.contains(':');
+        (!range).then(|| format!("'{NAMED}'!$B${}", i + 2))
+    };
+    let names = |home: Option<String>| expr::Tabs {
+        tab: &tab,
+        named: &at,
+        home,
+    };
+    let tabs = std::iter::once((None, first_name.clone(), layout.clone())).chain(
         sheets
             .others
             .iter()
@@ -180,14 +299,7 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
             .collect();
         cells.sort_by_key(|(r, c, _)| (*r, *c));
         for (row, col, cell) in cells {
-            let fmt = cell.format.as_ref().map(|f| xformat(f, &cell.value));
-            let r = match (numeric(cell), &fmt) {
-                (Some(n), Some(f)) => sheet.write_number_with_format(row, col, n, f),
-                (Some(n), None) => sheet.write_number(row, col, n),
-                (None, Some(f)) => sheet.write_string_with_format(row, col, &cell.value, f),
-                (None, None) => sheet.write_string(row, col, &cell.value),
-            };
-            r.map_err(|e| format!("{}: {e}", a1_name(col as u32 + 1, row + 1)))?;
+            put(sheet, (row, col), cell, &names(None))?;
             if let Some(text) = note_for(cell) {
                 let note = Note::new(text).set_author("recalc");
                 sheet
@@ -206,30 +318,21 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    let mut named: Vec<&Cell> = engine
-        .all_cells()
-        .filter(|c| cell_coord(&c.name).is_none())
-        .collect();
-    named.sort_by(|a, b| a.name.cmp(&b.name));
     if !named.is_empty() {
         let sheet = book.add_worksheet();
-        sheet.set_name("Named cells").map_err(|e| e.to_string())?;
+        sheet.set_name(NAMED).map_err(|e| e.to_string())?;
         let bold = XFormat::new().set_bold();
         for (col, head) in ["Name", "Value"].into_iter().enumerate() {
             sheet
                 .write_string_with_format(0, col as u16, head, &bold)
                 .map_err(|e| e.to_string())?;
         }
-        for (i, cell) in named.into_iter().enumerate() {
+        for (i, cell) in named.iter().enumerate() {
             let row = i as u32 + 1;
             sheet
                 .write_string(row, 0, &cell.name)
                 .map_err(|e| e.to_string())?;
-            let r = match numeric(cell).or_else(|| cell.value.trim().parse::<f64>().ok()) {
-                Some(n) => sheet.write_number(row, 1, n),
-                None => sheet.write_string(row, 1, &cell.value),
-            };
-            r.map_err(|e| format!("{}: {e}", cell.name))?;
+            put(sheet, (row, 1), cell, &names(Some(first_name.clone())))?;
         }
         sheet.set_column_width(0, 24).map_err(|e| e.to_string())?;
         sheet.set_column_width(1, 60).map_err(|e| e.to_string())?;
@@ -424,5 +527,71 @@ mod tests {
         assert!(styles.contains("wrapText=\"1\""), "{styles}");
         // C2 matched its rule, C3 didn't: one red fill in the workbook.
         assert_eq!(styles.matches("FFFBE0E0").count(), 1, "{styles}");
+    }
+
+    /// Out and back in: the importer checks each formula against the value
+    /// written beside it, and reads what each cell holds.
+    #[tokio::test]
+    async fn formulas_go_out_live_and_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open(&dir.path().join("My board")).unwrap();
+        for (n, v) in [
+            ("A1", "Item"),
+            ("A2", "Desk"),
+            ("A3", "007"),
+            ("B2", "$1,250.50"),
+            ("B3", "40"),
+            ("C2", "2026-03-01"),
+            ("C3", "8.5%"),
+            ("D2", "true"),
+            ("rate", "0.08"),
+            ("total", "= sum({B2:B3}) * (1 + {rate})"),
+            ("E3", "= {B2} * {rate}"),
+            ("E4", "= count({A1:A9}) & ' items'"),
+            ("E5", "= {C2} + 30"),
+            ("E6", "= {total} > 1000"),
+            ("E7", "= {B3} % 7"),
+            ("Notes!A1", "= {A2} & '!'"),
+            ("Notes!A2", "= {Sheet1!B3} + 1"),
+            ("F2", "$ echo {B3}"),
+        ] {
+            let _ = e.set(n, v, Actor::Human);
+        }
+        e.drain().await.unwrap();
+        let out = dir.path().join("out.xlsx");
+        write(&e, "{}", &out).unwrap();
+        std::fs::create_dir(dir.path().join("back")).unwrap();
+        let mut back = Engine::open(&dir.path().join("back")).unwrap();
+        let report = recalc::xlsx::import(&mut back, &out, Actor::Human).unwrap();
+        assert!(report.kept.is_empty(), "{:?}", report.kept);
+        let cell = |n: &str| back.cell(n).unwrap_or_else(|| panic!("no {n}"));
+        for (n, value, source) in [
+            ("A3", "007", None),
+            ("B2", "1250.5", None),
+            ("C2", "2026-03-01", None),
+            ("C3", "0.085", None),
+            ("D2", "true", None),
+            ("E3", "100.04", Some("=B2*'Named cells'!$B$2")),
+            ("E4", "3 items", Some("=COUNTA(A1:A9)&\" items\"")),
+            ("E5", "2026-03-31", Some("=C2+30")),
+            ("E6", "true", Some("='Named cells'!$B$3>1000")),
+            ("E7", "5", None),
+            ("F2", "40", None),
+            ("Notes!A2", "41", Some("='My board'!B3+1")),
+            (
+                "Named cells!B3",
+                "1393.74",
+                Some("=SUM('My board'!B2:B3)*(1+'Named cells'!$B$2)"),
+            ),
+        ] {
+            let c = cell(n);
+            assert_eq!(
+                (c.value.as_str(), c.source.as_deref()),
+                (value, source),
+                "{n}"
+            );
+        }
+        assert_eq!(cell("Notes!A1").source.as_deref(), Some("=A2&\"!\""));
+        assert_eq!(back.sheets().first, "My board");
     }
 }

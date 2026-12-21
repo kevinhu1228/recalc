@@ -126,7 +126,8 @@ const REVIEW: Array<[string, string]> = [
   ["right-click a column header → Sort A → Z", "select several rows to sort just those; numbers, then text, blanks last; row 1 stays; references follow their rows"],
   ["right-click a row or column header", "insert or delete rows and columns; references follow their cells"],
   ["File → Import Files as Rows", "a folder's files down a column, one document per row"],
-  ["File → Export Excel Workbook…", "values with formats; every citation and mark becomes a cell note"],
+  ["File → Open…, with an .xlsx", "a new board from an Excel workbook, its formulas live; any kept as values are listed on Import notes"],
+  ["File → Export Excel Workbook…", "formulas, values and formats; every citation and mark becomes a cell note"],
 ];
 
 // ---- the document-grids guide: the long form, for people running a review ----
@@ -170,7 +171,7 @@ const GUIDE: Array<[string, string[]]> = [
   [
     "Getting it out",
     [
-      "Copy as Markdown Table (⇧⌘C) for a memo or a chat. Export CSV for values only. Export Excel Workbook keeps number formats, bold, wrap and fills (a highlight as the fill it gives the value then), freezes the header row, and turns every citation and mark into a cell note, so the evidence travels with the table.",
+      "Copy as Markdown Table (⇧⌘C) for a memo or a chat. Export CSV for values only. Export Excel Workbook keeps formulas, number formats, bold, wrap and fills (a highlight as the fill it gives the value then), freezes the header row, and turns every citation and mark into a cell note, so the evidence travels with the table.",
     ],
   ],
   [

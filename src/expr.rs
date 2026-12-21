@@ -548,7 +548,7 @@ fn tidy(n: f64) -> f64 {
     format!("{n:.14e}").parse().unwrap_or(n)
 }
 
-pub(crate) fn fmt_num(n: f64) -> String {
+pub fn fmt_num(n: f64) -> String {
     let n = tidy(n);
     if n.fract() == 0.0 && n.abs() < 9e15 {
         format!("{}", n as i64)
@@ -1352,6 +1352,129 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
+/// How a formula's names read in the workbook it's exported to.
+pub struct Tabs<'a> {
+    /// The worksheet a sheet became.
+    pub tab: &'a dyn Fn(&str) -> String,
+    /// Where a named cell went: `'Named cells'!$B$2`.
+    pub named: &'a dyn Fn(&str) -> Option<String>,
+    /// The worksheet unqualified cells are on, when the formula is on another.
+    pub home: Option<String>,
+}
+
+/// The formula as Excel reads it, for an export; None for one that asks what
+/// Excel can't (`{B2.mark}`, a remainder with `%`) or doesn't parse.
+pub fn for_excel(src: &str, tabs: &Tabs) -> Option<String> {
+    parse(src).ok()?;
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        let (tok, next) = next_tok(src, i).ok()?;
+        toks.extend(tok.map(|t| (t, &src[i..next])));
+        i = next;
+    }
+    // `$A$1` or `Notes!A1:B9` as written, on the worksheet its sheet became.
+    let cell = |text: &str| -> Option<String> {
+        let text = text.trim();
+        let (sheet, rest) = crate::model::ref_sheet(text)?;
+        let on = match (sheet, &tabs.home) {
+            (Some(s), _) => Some((tabs.tab)(&s)),
+            (None, home) => home.clone(),
+        };
+        let rest = rest.replace(' ', "");
+        Some(match on {
+            Some(s) => format!("{}!{rest}", crate::model::quote_sheet(&s)),
+            None => rest,
+        })
+    };
+    let one = |text: &str| -> Option<String> {
+        if split_meta(text).1.is_some() {
+            return None;
+        }
+        let first = text.split(':').next().unwrap_or(text);
+        let a1 = crate::model::ref_sheet(first.trim())
+            .is_some_and(|(_, rest)| A1Ref::parse(rest.trim()).is_some());
+        if a1 {
+            cell(text)
+        } else {
+            (tabs.named)(text.trim())
+        }
+    };
+    let mut out = String::new();
+    // The functions this is inside, with the commas each has had.
+    let mut calls: Vec<(String, usize)> = Vec::new();
+    for (n, (tok, text)) in toks.iter().enumerate() {
+        let beside = |at: Option<usize>| matches!(at.and_then(|n| toks.get(n)), Some((Tok::Op(op), _)) if *op != Op::Concat);
+        match tok {
+            Tok::Num(_) | Tok::Percent => out.push_str(text),
+            Tok::Str(s) => match dates::parse(s) {
+                // Text beside a comparison isn't a date to Excel.
+                Some(d) if beside(n.checked_sub(1)) || beside(Some(n + 1)) => {
+                    let (y, m, day) = dates::civil(d);
+                    out.push_str(&format!("DATE({y},{m},{day})"));
+                }
+                _ => out.push_str(&format!("\"{}\"", s.replace('"', "\"\""))),
+            },
+            Tok::Ident(name) if matches!(toks.get(n + 1), Some((Tok::LParen, _))) => {
+                let lower = name.to_ascii_lowercase();
+                calls.push((lower.clone(), 0));
+                out.push_str(&match lower.as_str() {
+                    "avg" => "AVERAGE".to_string(),
+                    "count" => "COUNTA".into(),
+                    "countnumbers" => "COUNT".into(),
+                    "countmatches" => "COUNTIFS".into(),
+                    "concat" => "CONCAT".into(),
+                    "lookup" => "XLOOKUP".into(),
+                    _ => name.to_ascii_uppercase(),
+                });
+            }
+            Tok::Ident(name) if matches!(name.to_ascii_lowercase().as_str(), "true" | "false") => {
+                out.push_str(&name.to_ascii_uppercase());
+            }
+            Tok::Ident(_) => out.push_str(&one(text)?),
+            Tok::Ref(_) => out.push_str(&one(text.trim_matches(['{', '}']))?),
+            Tok::Range(_) => {
+                let body = text.trim_matches(['{', '}']);
+                if body.contains(',') {
+                    let lists = ["sum", "avg", "average", "count", "min", "max", "median"];
+                    if !calls
+                        .last()
+                        .is_some_and(|(f, _)| lists.contains(&f.as_str()))
+                    {
+                        return None;
+                    }
+                    let items: Option<Vec<String>> = body.split(',').map(one).collect();
+                    out.push_str(&items?.join(","));
+                } else {
+                    out.push_str(&one(body)?);
+                }
+            }
+            Tok::Op(Op::Mod) => return None,
+            Tok::Op(Op::Eq) => out.push('='),
+            Tok::Op(Op::Ne) => out.push_str("<>"),
+            Tok::Op(_) => out.push_str(text),
+            Tok::LParen => {
+                if !matches!(n.checked_sub(1).map(|p| &toks[p].0), Some(Tok::Ident(_))) {
+                    calls.push((String::new(), 0));
+                }
+                out.push('(');
+            }
+            Tok::Comma => {
+                calls.last_mut()?.1 += 1;
+                out.push(',');
+            }
+            Tok::RParen => {
+                // Excel's `MATCH` without a type looks for the nearest.
+                if calls.pop()? == ("match".to_string(), 1) {
+                    out.push_str(",0");
+                }
+                out.push(')');
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Where a formula names cells without braces: `B2`, `Notes!$A$1`,
 /// `'My Notes'!A2`, and a range `B2:C9` whole. Read with the formula's own
 /// tokens, so text in strings, in braces and function names (`LOG10(`) aren't
@@ -2098,6 +2221,62 @@ mod tests {
         }
         let e = ev("C4-C2", &cells).unwrap_err();
         assert!(e.contains("by country"), "{e}");
+    }
+
+    #[test]
+    fn formulas_are_written_for_excel() {
+        let tabs = |home: Option<&str>| {
+            let home = home.map(String::from);
+            move |src: &str| {
+                for_excel(
+                    src,
+                    &Tabs {
+                        tab: &|s| {
+                            if s == "Sheet1" {
+                                "My board".into()
+                            } else {
+                                s.into()
+                            }
+                        },
+                        named: &|n| (n == "rate").then(|| "'Named cells'!$B$2".to_string()),
+                        home: home.clone(),
+                    },
+                )
+            }
+        };
+        let go = tabs(None);
+        for (src, want) in [
+            ("sum({B2:B9}) * {rate}", "SUM(B2:B9)*'Named cells'!$B$2"),
+            ("SUM(B2:$B$9)*rate", "SUM(B2:$B$9)*'Named cells'!$B$2"),
+            (
+                "if({A1} == 'it''s \"x\"', 1.5, true)",
+                "IF(A1=\"it's \"\"x\"\"\",1.5,TRUE)",
+            ),
+            (
+                "count({A1:A3}) != avg({A1, B2, rate})",
+                "COUNTA(A1:A3)<>AVERAGE(A1,B2,'Named cells'!$B$2)",
+            ),
+            ("match('x', {A1:A9})", "MATCH(\"x\",A1:A9,0)"),
+            ("match(sum(1, 2), A1:A9, 1)", "MATCH(SUM(1,2),A1:A9,1)"),
+            ("{Sheet1!A1} & Notes!$A$2 & {'My N'!A2:B3.x}", ""),
+            ("{Sheet1!A1} & Notes!$A$2", "'My board'!A1&Notes!$A$2"),
+            ("{A1} >= '2026-03-01'", "A1>=DATE(2026,3,1)"),
+            (
+                "datevalue('2026-03-01') & '2026-03-01'",
+                "DATEVALUE(\"2026-03-01\")&\"2026-03-01\"",
+            ),
+            ("(A1+1)*10%", "(A1+1)*10%"),
+            ("{A1.mark} == 'x'", ""),
+            ("{A1} % 3", ""),
+            ("countif({A1, B2}, 'x')", ""),
+            ("{unknown} + 1", ""),
+        ] {
+            assert_eq!(go(src).unwrap_or_default(), want, "{src}");
+        }
+        assert_eq!(
+            tabs(Some("Data"))("A1+Notes!B2").unwrap(),
+            "Data!A1+Notes!B2"
+        );
     }
 
     /// Errors say what's wrong in the formula's own words.

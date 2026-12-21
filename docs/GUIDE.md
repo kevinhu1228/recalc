@@ -115,6 +115,16 @@ A few things differ from Excel:
 
 A formula over an agent's answer that hasn't come in yet waits for it instead of counting it as 0. Until the answer arrives, `==`, text functions, and counts read the cell as blank, so a "how many are answered" count works while runs are going. If the run failed, the formula shows its error. For anything beyond this function set, use a command.
 
+### Excel workbooks
+
+File → Open… takes an `.xlsx` and makes a new board of it in `~/Documents/recalc boards`; the workbook itself isn't changed. Its sheets, values, number formats, column widths and frozen rows come along, and its formulas stay live. In a terminal, `recalc import budget.xlsx` does the same in an empty folder.
+
+recalc checks every formula against the value Excel saved for it. One it can't read, or gets another answer for, comes over as Excel's value, and the sheet "Import notes" lists it with the reason. Where the same name means something else here, the formula is written with the function that does what Excel's did (`COUNT` becomes `COUNTNUMBERS`, `COUNTIF` becomes `COUNTMATCHES`).
+
+Charts, pivot tables, macros, comments, and cell colors don't come over, nor do workbooks with a password or more than 50,000 cells. A whole column (`A:A`) becomes its used rows with some room to grow.
+
+File → Export Excel Workbook… writes one back, with formulas as formulas. Commands, actions and agents' answers go out as their values, and so do formulas that ask what Excel can't, such as who verified a cell.
+
 ### Commands that watch
 
 A `$` cell re-runs when a cell it reads changes. It can also re-run on other triggers:
@@ -278,7 +288,7 @@ Either way:
 
 **Editing an agent's cell.** recalc doesn't silently overwrite the agent's work. It asks what you meant: suggest the change to the agent, pin your value, or override once.
 
-**When you're done,** File → Export CSV… or Export Excel Workbook… writes the table. The workbook keeps formats, with each citation and mark as a cell note. Edit → Copy as Markdown Table (⇧⌘C) copies the selection for a memo.
+**When you're done,** File → Export CSV… or Export Excel Workbook… writes the table. The workbook keeps formulas and formats, with each citation and mark as a cell note. Edit → Copy as Markdown Table (⇧⌘C) copies the selection for a memo.
 
 ## Holding an agent's "done" to the board
 
@@ -325,6 +335,7 @@ From any shell, in the board's folder:
 | `recalc resolve B2 1` | answer an agent's question |
 | `recalc list --json` | every cell |
 | `recalc import data.csv --at A2` | CSV into cells (`-` reads stdin) |
+| `recalc import budget.xlsx` | An Excel workbook as this empty folder's board |
 | `recalc attach B2` | continue a cell's agent conversation here |
 | `recalc run --task "…"` | drive an agent headless with the grid as its only interface |
 | `recalc demo [name]` | list the example boards, or unpack one and open it |
