@@ -615,7 +615,16 @@ pub fn run(dir: PathBuf, fresh: bool) {
     // Left untouched, a new launch board goes when another board opens.
     board.fresh = fresh;
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A test's window is hidden and driven from a browser: don't take the
+    // person's keyboard or put an icon in their Dock while it runs.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let builder = if crate::bridge::port().is_some() {
+        builder.activate_ignoring_other_apps(false)
+    } else {
+        builder
+    };
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
@@ -666,46 +675,54 @@ pub fn run(dir: PathBuf, fresh: bool) {
         })
         .invoke_handler(crate::commands::handler())
         .build(tauri::generate_context!())
-        .expect("error while running recalc")
-        .run(|app, event| match event {
-            // Tauri exits without dropping managed state; stop runs here.
-            tauri::RunEvent::Exit => {
-                app.state::<Shared>().lock().engine.shutdown();
-            }
-            // A `.recalc` double-clicked in Finder or dropped on the Dock icon.
-            #[cfg(target_os = "macos")]
-            tauri::RunEvent::Opened { urls } => {
-                for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
-                    // A folder's URL ends in a slash; recents shouldn't keep it.
-                    let path: PathBuf = path.components().collect();
-                    let app = app.clone();
-                    // Off the event loop: opening a file may show a dialog.
-                    std::thread::spawn(move || {
-                        // Launched by the double-click, the event comes before setup
-                        // has opened the first board; open this one after it.
-                        for _ in 0..200 {
-                            if SET_UP.load(std::sync::atomic::Ordering::SeqCst) {
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(50));
+        .expect("error while running recalc");
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if crate::bridge::port().is_some() {
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+        app
+    };
+    app.run(|app, event| match event {
+        // Tauri exits without dropping managed state; stop runs here.
+        tauri::RunEvent::Exit => {
+            app.state::<Shared>().lock().engine.shutdown();
+        }
+        // A `.recalc` double-clicked in Finder or dropped on the Dock icon.
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Opened { urls } => {
+            for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
+                // A folder's URL ends in a slash; recents shouldn't keep it.
+                let path: PathBuf = path.components().collect();
+                let app = app.clone();
+                // Off the event loop: opening a file may show a dialog.
+                std::thread::spawn(move || {
+                    // Launched by the double-click, the event comes before setup
+                    // has opened the first board; open this one after it.
+                    for _ in 0..200 {
+                        if SET_UP.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
                         }
-                        let (Some(state), Some(ptys)) =
-                            (app.try_state::<Shared>(), app.try_state::<pty::Ptys>())
-                        else {
-                            return;
-                        };
-                        if let Err(e) = crate::commands::open_path(&app, &state, &ptys, &path) {
-                            let name = path.file_name().map_or_else(
-                                || path.display().to_string(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
-                            let _ = app.emit("notice", format!("{name}: {e}"));
-                        }
-                    });
-                }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    let (Some(state), Some(ptys)) =
+                        (app.try_state::<Shared>(), app.try_state::<pty::Ptys>())
+                    else {
+                        return;
+                    };
+                    if let Err(e) = crate::commands::open_path(&app, &state, &ptys, &path) {
+                        let name = path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        let _ = app.emit("notice", format!("{name}: {e}"));
+                    }
+                });
             }
-            _ => {}
-        });
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]
