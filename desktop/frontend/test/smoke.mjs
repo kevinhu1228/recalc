@@ -289,14 +289,27 @@ const ed = $("cell-editor");
 ed.value = "=su";
 ed.setSelectionRange(3, 3);
 ed.dispatchEvent(new window.Event("input", { bubbles: true }));
-const acRows = [...doc.querySelectorAll("#autocomplete .ac-row .ac-name")].map((n) => n.textContent);
-assert.deepStrictEqual(acRows, ["sum(range or value, ...)", "sumif(range, criterion[, sum_range])"], "autocomplete wrong");
+const acNames = () => ($("autocomplete").hidden ? [] : [...doc.querySelectorAll("#autocomplete .ac-row .ac-name")].map((n) => n.textContent));
+assert.deepStrictEqual(acNames().map((n) => n.split("(")[0]), ["sum", "sumif", "sumifs", "sumproduct", "substitute"], "autocomplete wrong");
+assert.strictEqual(acNames()[1], "sumif(range, criterion[, sum_range])");
 doc.querySelector("#autocomplete .ac-row").dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
 assert.strictEqual(ed.value, "=sum(", "autocomplete insert wrong");
 ed.value = "=sum({$fa";
 ed.setSelectionRange(9, 9);
 ed.dispatchEvent(new window.Event("input", { bubbles: true }));
 assert.match($("autocomplete").textContent, /\{failed\}/, "ref autocomplete must see through $");
+// Excel's names in capitals, named cells, and nothing over text or a typed cell.
+const offer = (text) => {
+  ed.value = text;
+  ed.setSelectionRange(text.length, text.length);
+  ed.dispatchEvent(new window.Event("input", { bubbles: true }));
+  return acNames();
+};
+assert.deepStrictEqual(offer("=VL"), ["VLOOKUP(key, table, column[, approximate])"]);
+assert.deepStrictEqual(offer("=1+faile"), ["failed"], "a named cell is offered bare");
+assert.deepStrictEqual(offer("=failed"), ["failed"]);
+assert.ok(!doc.querySelector("#autocomplete .ac-row.active"), "a whole name is left for Enter to commit");
+for (const text of ["='su", "=\"a su", "=$su", "=B2", "=SUM(B2", "su"]) assert.deepStrictEqual(offer(text), [], text);
 // F4 cycles anchors on the ref under the caret.
 ed.value = "= {B2} + 1";
 ed.setSelectionRange(5, 5);
@@ -304,6 +317,17 @@ key(ed, "F4");
 assert.strictEqual(ed.value, "= {$B$2} + 1", "F4 should anchor both axes");
 key(ed, "F4");
 assert.strictEqual(ed.value, "= {B$2} + 1");
+for (const [from, at, to] of [
+  ["=SUM(B2:B9)*C1", 7, "=SUM($B$2:$B$9)*C1"],
+  ["=SUM(B2:B9)*c1", 14, "=SUM(B2:B9)*$C$1"],
+  ["={A1}+B2+{C1}", 8, "={A1}+$B$2+{C1}"],
+  ["={A1}+{C1}", 9, "={A1}+{$C$1}"],
+]) {
+  ed.value = from;
+  ed.setSelectionRange(at, at);
+  key(ed, "F4");
+  assert.strictEqual(ed.value, to, from);
+}
 ed.value = "@cl";
 ed.setSelectionRange(3, 3);
 ed.dispatchEvent(new window.Event("input", { bubbles: true }));

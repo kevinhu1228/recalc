@@ -102,12 +102,12 @@ await check("a formula takes references from clicks: a click puts one in, anothe
   try {
     await typeInto(app, "D2", "=");
     await cell(p(app), "B2").click();
-    assert.equal(await ed(app).inputValue(), "={B2}");
+    assert.equal(await ed(app).inputValue(), "=B2");
     await cell(p(app), "B3").click();
-    assert.equal(await ed(app).inputValue(), "={B3}", "a second click replaces the reference just picked");
+    assert.equal(await ed(app).inputValue(), "=B3", "a second click replaces the reference just picked");
     await p(app).keyboard.type("+");
     await cell(p(app), "B4").click();
-    assert.equal(await ed(app).inputValue(), "={B3}+{B4}");
+    assert.equal(await ed(app).inputValue(), "=B3+B4");
     await p(app).keyboard.press("Enter");
     await until(async () => (await value(app, "D2")) === "7", { what: "D2 = 7" });
   } finally {
@@ -120,7 +120,7 @@ await check("a drag while picking puts a range in", async () => {
   try {
     await typeInto(app, "D3", "= sum(");
     await drag(app, "B2", "B4");
-    assert.equal(await ed(app).inputValue(), "= sum({B2:B4}");
+    assert.equal(await ed(app).inputValue(), "= sum(B2:B4");
     await p(app).keyboard.type(")");
     await p(app).keyboard.press("Enter");
     await until(async () => (await value(app, "D3")) === "9", { what: "D3 = 9" });
@@ -170,7 +170,7 @@ await check("the formula bar takes picked references too", async () => {
     await p(app).keyboard.type("=");
     assert.ok(await p(app).locator("#autocomplete").isHidden(), "a bare = opens no list over the grid");
     await cell(p(app), "B4").click();
-    assert.equal(await p(app).locator("#formula").inputValue(), "={B4}");
+    assert.equal(await p(app).locator("#formula").inputValue(), "=B4");
     await p(app).keyboard.press("Enter");
     await until(async () => (await value(app, "G2")) === "4", { what: "G2 = 4" });
     // A name in progress still offers functions.

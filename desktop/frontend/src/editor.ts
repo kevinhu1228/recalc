@@ -459,7 +459,10 @@ let pickStart: number | null = null;
  * click replaces it rather than ending the edit. */
 let lastPick: { start: number; end: number } | null = null;
 let pickEnd: number | null = null;
-export function insertRef(text: string, done: boolean) {
+/** Whether this pick goes in braces: always in a command or a prompt, and in a
+ * formula that's written with them. */
+let pickBraced = true;
+export function insertRef(ref: string, done: boolean) {
   const input = activeInput();
   if (pickStart === null) {
     const at = input.selectionStart ?? input.value.length;
@@ -469,10 +472,12 @@ export function insertRef(text: string, done: boolean) {
     } else {
       pickStart = at;
       pickEnd = input.selectionEnd ?? pickStart;
+      pickBraced = !input.value.trimStart().startsWith("=") || input.value.includes("{");
       // Right after a typed '{', don't double the brace.
-      if (input.value.slice(0, pickStart).endsWith("{") && text.startsWith("{")) pickStart -= 1;
+      if (input.value.slice(0, pickStart).endsWith("{")) pickStart -= 1;
     }
   }
+  const text = pickBraced ? `{${ref}}` : ref;
   const before = input.value.slice(0, pickStart);
   const after = input.value.slice(pickEnd!);
   input.value = before + text + after;
@@ -497,14 +502,14 @@ function toggleAnchor(input: HTMLTextAreaElement) {
   const caret = input.selectionStart ?? text.length;
   // Find the enclosing {...} body, or the bare A1 token at the caret.
   const open = text.lastIndexOf("{", caret);
-  const close = text.indexOf("}", Math.max(0, caret - 1));
+  const close = open === -1 ? -1 : text.indexOf("}", open);
   let from: number;
   let to: number;
-  if (open !== -1 && close !== -1 && open < close && !text.slice(open, close).includes(" ")) {
+  if (open !== -1 && close >= caret - 1 && !text.slice(open, close).includes(" ")) {
     from = open + 1;
     to = close;
   } else {
-    const re = /\$?[A-Z]+\$?[0-9]+/g;
+    const re = /\$?[A-Z]+\$?[0-9]+(:\$?[A-Z]+\$?[0-9]+)?/gi;
     let m: RegExpExecArray | null;
     from = -1;
     to = -1;
@@ -519,7 +524,7 @@ function toggleAnchor(input: HTMLTextAreaElement) {
   }
   const body = text.slice(from, to);
   // Cycle every A1 ref in the body: `A1:B3` toggles both corners together.
-  const cycled = body.replace(/\$?[A-Z]+\$?[0-9]+/g, (ref) => cycleAnchors(ref));
+  const cycled = body.replace(/\$?[A-Z]+\$?[0-9]+/gi, (ref) => cycleAnchors(ref.toUpperCase()));
   if (cycled === body) return;
   input.value = text.slice(0, from) + cycled + text.slice(to);
   const caretNow = Math.min(caret, from + cycled.length);

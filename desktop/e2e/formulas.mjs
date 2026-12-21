@@ -234,14 +234,57 @@ await check("a formula built by typing and clicking: = then a click, an operator
     await cell(app.page, "D2").click();
     await app.page.keyboard.type("=");
     await cell(app.page, "C2").click();
-    await app.page.keyboard.type(" * (1 + {ta");
+    await app.page.keyboard.type(" * (1 + ta");
     const item = app.page.locator("#autocomplete .ac-row", { hasText: "tax_rate" }).first();
     await until(() => item.isVisible(), { what: "tax_rate offered" });
     await app.page.keyboard.press("Enter");
     await app.page.keyboard.type(")");
-    assert.equal(await app.page.locator("#cell-editor").inputValue(), "={C2} * (1 + {tax_rate})");
+    assert.equal(await app.page.locator("#cell-editor").inputValue(), "=C2 * (1 + tax_rate)");
     await app.page.keyboard.press("Enter");
     await until(async () => (await value(app, "D2")) === "108.54", { what: "D2 = 108.54" });
+  } finally {
+    await app.close();
+  }
+});
+
+await check("formulas typed as in Excel: capitals, bare ranges, what's offered, fill, and a row put in", async () => {
+  const app = await start();
+  try {
+    const type = async (n, text) => {
+      await cell(app.page, n).click();
+      await app.page.keyboard.type(text);
+      await app.page.keyboard.press("Enter");
+    };
+    const wrong = [];
+    for (const [i, [text, want, kept]] of [
+      ["=sum(a2:a5)", "100", "=sum(A2:A5)"],
+      ["=IF(B2=\"europe\",\"yes\",\"no\")", "yes"],
+      ["=SUMIFS(C2:C5,B2:B5,\"Europe\",A2:A5,\">15\")", "300.25"],
+      ["=IFERROR(A2/0,\"n/a\")", "n/a"],
+      ["=VLOOKUP(20,A2:C5,3,FALSE)", "200"],
+      ["=INDEX(B2:B5,MATCH(30,A2:A5,0))", "Europe"],
+      ["=A2*10%", "1"],
+      ["=2^3", "8"],
+      ["=DATE(2026,3,1)-DATE(2026,2,1)", "28"],
+      ["=TEXT(C2*100,\"#,##0.00\")", "10,050.00"],
+      ["={A2}+{A3}", "30"],
+    ].entries()) {
+      const n = `E${i + 2}`;
+      await type(n, text);
+      await until(async () => (await get(app, n))?.source, { what: `${text} saved` });
+      const c = await get(app, n);
+      if (c.value !== want || c.source !== (kept ?? text)) wrong.push([text, c.source, c.value, c.state]);
+    }
+    assert.deepEqual(wrong, []);
+    // Filled down, and with a row put in above, it reads its own row.
+    await type("D2", "=A2*C2+$A$5");
+    await until(async () => (await value(app, "D2")) === "1045", { what: "D2 = 1045" });
+    await app.call("fill", { from: "D2", to: "D4", dir: "down" });
+    await until(async () => (await value(app, "D4")) === "9047.5", { what: "D4 = 9047.5" });
+    await app.call("restructure", { axis: "rows", at: 3, n: 1, insert: true });
+    await until(async () => (await get(app, "D5"))?.source === "=A5*C5+$A$6", { what: "D5 follows its row" });
+    assert.equal(await value(app, "D5"), "9047.5");
+    assert.equal((await get(app, "E2")).source, "=sum(A2:A6)");
   } finally {
     await app.close();
   }

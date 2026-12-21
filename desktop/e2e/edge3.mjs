@@ -262,7 +262,7 @@ await check("a click elsewhere saves the edit, and picks a reference only where 
     await click("B3");
     await app.page.keyboard.type("=1+");
     await click("D5");
-    assert.equal(await bar(), "=1+{D5}", "after an operator, a click picks");
+    assert.equal(await bar(), "=1+D5", "after an operator, a click picks");
     await app.page.keyboard.press("Escape");
     await click("B4");
     await app.page.keyboard.type("@claude('read ");

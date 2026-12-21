@@ -81,25 +81,39 @@ In a command, the value is shell-quoted, so it can't inject shell syntax, whethe
 
 ### Formulas
 
-Formulas are kept small:
+Formulas are written as in Excel:
 
-- references, and arithmetic with `+ - * /`;
-- `&` to join text;
-- comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`);
-- a short function set that Sheets users will recognize:
-  - aggregates: `sum`, `avg`, `count`, `min`, `max`, `median`, `countif`, `countifs`, `sumif`;
-  - numbers: `round`, `abs`;
-  - logic: `if`, `and`, `or`, `not`;
-  - text: `concat`, `len`, `lower`, `upper`, `trim`;
-  - lookup: `lookup`, `match`.
+- cells and ranges: `=B2*C2`, `=SUM(B2:B9)`, `=$D$1`, `=Notes!A2`, `='My Notes'!A2:A9`. Braces work too (`={B2}`, `=sum({B2:B9})`), and mean the same;
+- named cells by name: `=price * qty`;
+- arithmetic with `+ - * / ^` and percents (`10%`), and `&` to join text;
+- comparisons: `=`, `<>`, `<`, `>`, `<=`, `>=` (and `==` and `!=`, which mind capitals);
+- functions, in capitals or not:
+  - totals: `sum`, `avg` (or `average`), `count`, `countnumbers`, `countblank`, `min`, `max`, `median`, `product`, `sumproduct`, `large`, `small`, `rank`, `stdev`, `stdevp`, `var`, `varp`;
+  - totals of matching rows: `countif`, `countifs`, `sumif`, `sumifs`, `averageif`, `averageifs`, `maxifs`, `minifs`;
+  - numbers: `round`, `roundup`, `rounddown`, `ceiling`, `floor`, `int`, `trunc`, `mod`, `abs`, `sign`, `power`, `sqrt`, `exp`, `ln`, `log`, `log10`, `pi`;
+  - logic: `if`, `ifs`, `switch`, `and`, `or`, `not`, `xor`, `iferror`, `ifna`, `isblank`, `isnumber`, `istext`, `iserror`, `isna`, `na`;
+  - finding: `vlookup`, `hlookup`, `xlookup`, `index`, `match`, `lookup`, `choose`, `rows`, `columns`;
+  - text: `concat`, `textjoin`, `left`, `right`, `mid`, `len`, `find`, `search`, `substitute`, `replace`, `lower`, `upper`, `proper`, `trim`, `exact`, `rept`, `char`, `value`, `text`;
+  - dates: `today`, `date`, `datevalue`, `year`, `month`, `day`, `weekday`, `days`, `datedif`, `edate`, `eomonth`, `networkdays`, `workday`;
+  - money: `pmt`, `pv`, `fv`, `npv`, `irr`.
+
+Help → recalc Guide lists each with its arguments, and typing a name in a formula suggests them.
 
 Arithmetic works as it does in Excel:
 
 - `+` adds numbers only; join text with `&`.
 - A blank cell counts as 0.
 - Numbers are read as people write them: `$1,200`, `1,000.50`, and `5%` (0.05). A `$` followed by a number is an amount; a command is `$`, a space, and the command.
+- Dates are written `2026-03-01` (`1 Mar 2026` and `March 1, 2026` are read too). A date plus days is a date, and one date less another is days. `3/1/2026` is two different days depending on the country, so a formula asks for it another way.
 
-One difference from Excel: a formula over an agent's answer that hasn't come in yet waits for it instead of counting it as 0. Until the answer arrives, `==`, text functions, and counts read the cell as blank, so a "how many are answered" count works while runs are going. If the run failed, the formula shows its error. For anything beyond this function set, use a command.
+A few things differ from Excel:
+
+- `count` counts every filled cell, text included; `countnumbers` counts numbers.
+- `countif`, `sumif`, `lookup`, and `match` without a type mind capitals; `countifs`, too. `sumifs`, `vlookup`, `xlookup`, and the other functions ignore them, and take `*` and `?` in text.
+- A range is at most 100,000 cells: `A1:A500`, not the whole column `A:A`.
+- There are no array formulas, and `now()` isn't there: `today()` changes once a day.
+
+A formula over an agent's answer that hasn't come in yet waits for it instead of counting it as 0. Until the answer arrives, `==`, text functions, and counts read the cell as blank, so a "how many are answered" count works while runs are going. If the run failed, the formula shows its error. For anything beyond this function set, use a command.
 
 ### Commands that watch
 
@@ -415,7 +429,7 @@ The idea is an old one: a *tuple space*, where independent processes coordinate 
 ## What recalc is not
 
 - **Not an AI spreadsheet.** Quadratic, Copilot in Excel, and similar tools put a model *inside* a spreadsheet to write formulas for you. recalc is a coordination surface *between* you and agents you already run, local and file-backed, with no model inside it. It doesn't do the work; it makes the work visible and checkable.
-- **Not Excel.** The function set is finite and every addition needs a reason; shell is the formula language.
+- **Not all of Excel.** It reads the formulas most workbooks use, but has no array formulas, pivot tables, charts, or macros. For more than a formula can say, use a command.
 - **Not a cloud service.** There are no accounts, no server, and no telemetry.
   - The one request recalc makes on its own is a daily check for a new version against its GitHub releases (Check for Updates… turns it off). Updates install only when signed with the project's key.
   - The agents you run send what they send to their own providers.

@@ -1489,8 +1489,8 @@ grid.initGrid({
     const b = a1Coord(current)!;
     const text =
       anchor === current
-        ? `{${anchor}}`
-        : `{${a1Name(Math.min(a[0], b[0]), Math.min(a[1], b[1]))}:${a1Name(Math.max(a[0], b[0]), Math.max(a[1], b[1]))}}`;
+        ? anchor
+        : `${a1Name(Math.min(a[0], b[0]), Math.min(a[1], b[1]))}:${a1Name(Math.max(a[0], b[0]), Math.max(a[1], b[1]))}`;
     editor.insertRef(text, done);
   },
   contextMenu: (x, y) => contextMenu(x, y),

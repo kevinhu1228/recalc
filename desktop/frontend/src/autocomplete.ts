@@ -3,6 +3,7 @@
 // its options, Yes or No, or the date you typed as YYYY-MM-DD. One dropdown element,
 // placed under whichever editor has focus.
 
+import { a1Coord } from "./a1.js";
 import { FUNCTIONS } from "./help.js";
 import { board, quoteSheet } from "./state.js";
 import type { AnswerType } from "./types.js";
@@ -51,6 +52,16 @@ const AGENTS = ["claude", "codex", "pi"].map((name) => ({
   label: `@${name}('prompt', {A1:B3})`,
   hint: `runs ${name} connected to this board, only when you run it`,
 }));
+
+/** Whether a formula's text ends inside a quoted string. */
+function inQuotes(text: string): boolean {
+  let quote = "";
+  for (const ch of text) {
+    if (!quote && (ch === "'" || ch === '"')) quote = ch;
+    else if (ch === quote) quote = "";
+  }
+  return quote !== "";
+}
 
 export function attachAutocomplete(
   input: HTMLInputElement | HTMLTextAreaElement,
@@ -128,12 +139,25 @@ export function attachAutocomplete(
       // nothing, as in Sheets: the next thing is often a click on a cell, and
       // a list over the grid would take that click.
       if (!m) return null;
-      const items = FUNCTIONS.filter((f) => f.name.startsWith(token)).map((f) => ({
-        insert: f.name + "(",
-        label: f.sig,
+      // Nor inside quotes, after a cell's `$`, or once a cell is typed (B2).
+      const start = caret - token.length;
+      if (inQuotes(before) || /[$'!.0-9]/.test(before[start - 1] ?? "")) return null;
+      // As typed: =VL offers VLOOKUP(, =vl offers vlookup(.
+      const cased = (s: string) => (/^[A-Z]/.test(m[0]) ? s.toUpperCase() : s);
+      const functions = FUNCTIONS.filter((f) => f.name.startsWith(token)).map((f) => ({
+        insert: cased(f.name) + "(",
+        label: cased(f.name) + f.sig.slice(f.name.length),
         hint: f.what,
       }));
-      return items.length ? { items, from: caret - token.length, to: caret } : null;
+      const named = cells()
+        .filter((c) => !a1Coord(c.name) && /^\w+$/.test(c.name) && c.name.toLowerCase().startsWith(token))
+        .slice(0, 20)
+        .map((c) => ({ insert: c.name, label: c.name, hint: c.value.split("\n")[0] }));
+      // A cell's whole name typed means that cell, whatever else starts so.
+      const whole = named.filter((c) => c.label === m[0]);
+      if (whole.length) return { items: [...whole, ...functions], from: start, to: caret, start: -1 };
+      const items = [...functions, ...named];
+      return items.length ? { items, from: start, to: caret } : null;
     }
     return null;
   }

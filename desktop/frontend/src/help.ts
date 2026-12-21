@@ -1,13 +1,16 @@
 // The teaching surfaces: the function catalog (shared with autocomplete)
 // and the cheatsheet panel. Static content, no state.
 
+import { EXCEL_FUNCTIONS } from "./functions.js";
+
 export interface FuncDoc {
   name: string;
   sig: string;
   what: string;
 }
 
-// Every Func::signature in src/expr.rs, with descriptions written by hand.
+// Every Func::signature in src/expr.rs, with descriptions written by hand; the
+// ones in src/expr/functions.rs come from there.
 export const FUNCTIONS: FuncDoc[] = [
   { name: "sum", sig: "sum(range or value, ...)", what: "add the numbers in ranges and values" },
   { name: "avg", sig: "avg(range or value, ...)", what: "average of the numeric values" },
@@ -20,7 +23,7 @@ export const FUNCTIONS: FuncDoc[] = [
   { name: "sumif", sig: "sumif(range, criterion[, sum_range])", what: "sum where the criterion matches" },
   { name: "round", sig: "round(number[, digits])", what: "round half away from zero" },
   { name: "abs", sig: "abs(number)", what: "distance from zero" },
-  { name: "if", sig: "if(cond, then, else)", what: "pick a branch" },
+  { name: "if", sig: "if(cond, then[, else])", what: "pick a branch" },
   { name: "and", sig: "and(cond, ...)", what: "true when every condition is" },
   { name: "or", sig: "or(cond, ...)", what: "true when any condition is" },
   { name: "not", sig: "not(cond)", what: "negate a condition" },
@@ -30,7 +33,8 @@ export const FUNCTIONS: FuncDoc[] = [
   { name: "upper", sig: "upper(text)", what: "uppercase" },
   { name: "trim", sig: "trim(text)", what: "strip surrounding whitespace" },
   { name: "lookup", sig: "lookup(key, search_range, result_range)", what: "the value beside a match" },
-  { name: "match", sig: "match(key, range)", what: "position of a match (1-based)" },
+  { name: "match", sig: "match(key, range[, type])", what: "position of a match (1-based); type 0 ignores capitals, 1 finds the nearest below" },
+  ...EXCEL_FUNCTIONS,
 ];
 
 const KEYS: Array<[string, string]> = [
@@ -43,7 +47,7 @@ const KEYS: Array<[string, string]> = [
 
 const KINDS: Array<[string, string]> = [
   ["42", "a value, typed as is"],
-  ["= {failed} == 0", "a formula over other cells"],
+  ["=SUM(B2:B9)", "a formula, as in Excel; ={B2} with braces works too"],
   ["= {name} & ' Inc'", "& joins text; $1,200, 1,000 and 5% count as numbers"],
   ["$ cargo test 2>&1", "a command; output is the value, re-runs when inputs change"],
   ["! git commit -am {msg}", "an action with side effects; runs only when you run it"],
