@@ -113,6 +113,33 @@ await Promise.all([
     assert.ok(!(await app.page.isVisible("#status-held")));
     await app.close();
   }),
+  check("the first launch after updating keeps running the boards already in use", async () => {
+    // A home from before recalc kept a record: boards in the recent list, and
+    // one in the boards folder.
+    const home = board();
+    const conf = process.platform === "darwin" ? join(home, "Library/Application Support/dev.recalc.desktop") : join(home, ".config/dev.recalc.desktop");
+    const used = foreign();
+    const shelf = join(home, "Documents/recalc boards/Old.recalc");
+    mkdirSync(conf, { recursive: true });
+    mkdirSync(join(home, "Documents/recalc boards"), { recursive: true });
+    cpSync(foreign(), shelf, { recursive: true });
+    writeFileSync(join(conf, "recents.json"), JSON.stringify([used]));
+    const old = { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), RECALC_TRUST_FILE: join(conf, "boards.json"), RECALC_BOARDS_DIR: join(home, "Documents/recalc boards") };
+    for (const dir of [used, shelf]) {
+      const app = await open(dir, { env: old, models: false });
+      await sleep(600);
+      assert.ok(!(await app.page.isVisible("#status-held")), `${dir} just opens`);
+      assert.ok(!/run commands\?/.test(await dialog(app)));
+      await app.close();
+    }
+    await until(() => existsSync(join(used, "ticked.txt")), { what: "its timer to run" });
+    // One that arrives after that asks, in the boards folder or not.
+    const late = join(home, "Documents/recalc boards/New.recalc");
+    cpSync(foreign(), late, { recursive: true });
+    const app = await open(late, { env: old, models: false });
+    await until(async () => /run commands\?/.test(await dialog(app)), { what: "a later one to ask" });
+    await app.close();
+  }),
   check("a template from elsewhere asks, before anything in it runs", async () => {
     const at = board();
     const file = join(at, "Checks.recalctemplate");
