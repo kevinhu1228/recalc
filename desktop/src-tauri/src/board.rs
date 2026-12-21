@@ -444,6 +444,15 @@ pub fn launch_dir() -> (PathBuf, bool) {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    // An AppImage starts inside its own read-only image; where it was started
+    // from is in OWD.
+    let cwd = match std::env::var_os("APPDIR").map(PathBuf::from) {
+        Some(image) if cwd.starts_with(&image) => std::env::var_os("OWD")
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| home.clone()),
+        _ => cwd,
+    };
     if cwd != Path::new("/") && cwd != home {
         return (cwd, false);
     }
