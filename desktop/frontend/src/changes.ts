@@ -164,6 +164,16 @@ function passage(c?: Cite | null): HTMLElement {
 }
 
 /** Be done with these: each answer stands as it is now. */
-export const accept = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), true);
+/** The re-run (by start time) whose summary line was closed. */
+export const summary = { closed: 0 };
+
+/** Done: every answer stands as it is now. That's the end of the re-run's
+ * list, and those answers have been looked at. */
+export async function accept(cells: Cell[]) {
+  const names = cells.map((c) => c.name);
+  await api.settleChanges(names, true);
+  board.markSeen(names);
+  summary.closed = board.refresh?.at ?? 0;
+}
 /** Put the old answer back, or having done that, return to the new one. */
 export const swap = (cells: Cell[]) => api.settleChanges(cells.map((c) => c.name), false);

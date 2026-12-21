@@ -373,6 +373,13 @@ impl Engine {
             if self.folded.get(&lower).is_some_and(|n| n == name) {
                 self.folded.remove(&lower);
             }
+            // Deleted while it ran again: it isn't still running.
+            if let Some(t) = &mut self.refresh {
+                if t.cells.get(name) == Some(&Outcome::Running) {
+                    t.cells.remove(name);
+                    self.news = true;
+                }
+            }
             self.watch_dirty |= old.kind == CellKind::Command;
             for dep in &old.deps {
                 if let Some(set) = self.dependents.get_mut(dep) {
@@ -578,6 +585,11 @@ impl Engine {
                 }
                 if matches!(cell.state, CellState::Computing | CellState::Queued) {
                     cell.state = CellState::Stale;
+                    // Asked again and never answered: the last answer stands,
+                    // with its passage.
+                    if let Some(cite) = cell.refreshing.take().and_then(|r| r.cite) {
+                        cell.cite = Some(cite);
+                    }
                     let _ = self.store.set_state(cell);
                 }
             }

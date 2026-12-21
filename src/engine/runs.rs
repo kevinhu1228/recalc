@@ -60,6 +60,32 @@ impl Engine {
         if adopted {
             self.start_queued()?;
         }
+        // Marked as running again by a window that closed before the answer
+        // came (boards saved before that was tidied on the way out).
+        let left: Vec<String> = self
+            .cells
+            .values()
+            .filter(|c| c.refreshing.is_some())
+            .filter(|c| {
+                !matches!(
+                    c.state,
+                    CellState::Computing | CellState::Queued | CellState::Awaiting
+                )
+            })
+            .filter(|c| !self.stoppers.contains_key(&c.name) && !self.agent_queue.contains(&c.name))
+            .map(|c| c.name.clone())
+            .collect();
+        for name in left {
+            let cell = self.cells.get_mut(&name).expect("collected above");
+            if let Some(cite) = cell.refreshing.take().and_then(|r| r.cite) {
+                cell.cite = Some(cite);
+            }
+            self.store.set_state(&self.cells[&name])?;
+            self.touched.insert(name.clone());
+            if let Some(t) = &mut self.refresh {
+                t.cells.retain(|n, o| *n != name || *o != Outcome::Running);
+            }
+        }
         Ok(())
     }
 

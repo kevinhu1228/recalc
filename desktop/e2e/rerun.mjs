@@ -284,6 +284,28 @@ await check("a re-run finished while you're in another app sends one notificatio
   await page.unroute("**/invoke");
 });
 
+await check("an edit or a delete while a cell runs again doesn't leave it counted as running, and Done ends the list", async () => {
+  await set("H2", "@slow('one')");
+  await set("H3", "@slow('two')");
+  says("H4", "first");
+  await set("H4", "@standin('three')");
+  await app.call("run_selection", { names: ["H2", "H3", "H4"] });
+  await idle();
+  says("H4", "second");
+  await app.call("run_selection", { names: ["H2", "H3", "H4"], all: true });
+  await until(async () => (await get("H2")).state === "computing", { what: "H2 to start" });
+  await set("H2", "@slow('another question')");
+  await app.call("delete_cells", { names: ["H3"] });
+  await until(async () => (await get("H4")).before, { what: "H4's new answer" });
+  const tally = (await app.call("get_board")).refresh.cells;
+  assert.ok(!Object.values(tally).includes("running"), `nothing is still running: ${JSON.stringify(tally)}`);
+  const head = page.locator("#tray .rerun-head");
+  await until(async () => (await head.locator("button", { hasText: "Done" }).count()) === 1, { what: "Done to be offered" });
+  await head.locator("button", { hasText: "Done" }).click();
+  await until(async () => (await head.count()) === 0, { what: "the list to close, with no summary left to dismiss" });
+  await app.call("delete_cells", { names: ["H2", "H4"] });
+});
+
 await check("nothing went wrong in the window", async () => assert.deepEqual(app.errors, []));
 await app.close();
 console.log(`\n${passed} of ${passed + failed} passed`);

@@ -3,7 +3,7 @@
 // their cell changes.
 
 import { a1Coord, a1Name, colLetters } from "./a1.js";
-import { accept, changed, gist, others, placeOf, running, swap } from "./changes.js";
+import { accept, changed, gist, others, placeOf, running, summary, swap } from "./changes.js";
 import { feed, feedRow, tickFeed } from "./activity.js";
 import { cellFace, getLayout, setLayout } from "./grid.js";
 import type { Snooze } from "./grid.js";
@@ -393,7 +393,7 @@ export function renderTray() {
 
 /** Render key for the needs-you rows. Excludes wait times; tickTray updates those in place. */
 function needsKey(): string {
-  const parts: string[] = [`decisions|${shelfOpen}|${allChanges}|${dismissed}|${board.refresh?.at ?? 0}|${running()}|${others()}|${changed().some((c) => board.local(c.name) === board.selection.active) ? board.selection.active : ""}`];
+  const parts: string[] = [`decisions|${shelfOpen}|${allChanges}|${summary.closed}|${board.refresh?.at ?? 0}|${running()}|${others()}|${changed().some((c) => board.local(c.name) === board.selection.active) ? board.selection.active : ""}`];
   for (const c of changed()) parts.push(`c|${c.name}|${c.value}|${c.before!.value}|${c.before!.restored ?? false}|${c.cite?.quote ?? ""}|${questionOf(c)}|${rowOf(c)}`);
   for (const n of needs()) {
     const d = n.kind === "ask" ? n.cell.decision : null;
@@ -763,8 +763,6 @@ let shelfOpen = false;
 /** Changes listed before "Show all", and whether that was pressed. */
 const CHANGE_ROWS = 40;
 let allChanges = false;
-/** The re-run (by start time) whose summary was dismissed. */
-let dismissed = 0;
 
 /** How the last re-run went: a line for each answer that changed, under its
  * question. The Inspector has the detail of the one selected. */
@@ -772,7 +770,7 @@ function renderRerun(box: HTMLElement): boolean {
   const cells = changed();
   const left = running();
   const rest = others();
-  if (!cells.length && (!board.refresh || dismissed === board.refresh.at || (!rest && !left))) return false;
+  if (!cells.length && (!board.refresh || summary.closed === board.refresh.at || (!rest && !left))) return false;
   const act = (label: string, title: string, run: () => unknown) => {
     const b = document.createElement("button");
     b.className = "act small";
@@ -810,7 +808,7 @@ function renderRerun(box: HTMLElement): boolean {
     head.appendChild(cells.length
       ? act("Done", "Accept every answer as it stands now and clear this list; Undo brings it back", () => accept(cells))
       : act("Dismiss", "Stop showing how the run went", () => {
-          dismissed = board.refresh?.at ?? 0;
+          summary.closed = board.refresh?.at ?? 0;
           renderTray();
         }));
   }
@@ -862,7 +860,9 @@ function changeRow(cell: Cell): HTMLElement {
   if (back) what.append(part("now", "Old answer put back"));
   else {
     const [was, now] = gist(cell.before!.value, cell.value);
-    what.append(part("was", was), part("to", "\u2192"), part("now", now));
+    // Indentation or line breaks: nothing to show in a few words.
+    if (was === now) what.append(part("now", "Only spacing changed"));
+    else what.append(part("was", was), part("to", "\u2192"), part("now", now));
   }
   const b = document.createElement("button");
   b.className = "zz";
@@ -886,13 +886,15 @@ function questionOf(cell: Cell): string {
   return `${prefix ? `${prefix.slice(0, -1)}: ` : ""}${head || `Column ${colLetters(p.col)}`}`;
 }
 
-/** The row a changed cell is in, by its first column; a file by its name. */
+/** The row a changed cell is in, by the first thing written in it; a file by its name. */
 function rowOf(cell: Cell): string {
   const p = placeOf(cell.name);
   if (!p) return cell.name;
   const prefix = cell.name.includes("!") ? cell.name.slice(0, cell.name.lastIndexOf("!") + 1) : "";
   const at = a1Name(p.col, p.row);
-  const v = p.col === 1 ? "" : firstLineOf(board.get(`${prefix}A${p.row}`)?.value ?? "");
+  // Tables don't all start in column A.
+  let v = "";
+  for (let col = 1; col < p.col && !v; col++) v = firstLineOf(board.get(prefix + a1Name(col, p.row))?.value ?? "").trim();
   return (/^\S+\/[^\s/]+\.\w{1,8}$/.test(v) && !v.includes("://") ? v.slice(v.lastIndexOf("/") + 1) : v) || at;
 }
 

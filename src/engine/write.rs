@@ -649,6 +649,8 @@ impl Engine {
         // An old answer to another question isn't there to compare with.
         cell.before = None;
         cell.refreshing = None;
+        // Nor is a run of the old question still going.
+        self.untally(name);
         if self.pending_asks.remove(name).is_some() {
             cell.decision = None;
         }

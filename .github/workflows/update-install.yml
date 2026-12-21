@@ -1,0 +1,45 @@
+# Installs a test update over a test build and checks the app comes back on its
+# board (desktop/e2e/update-install.mjs), on Linux and macOS. Run it by hand
+# before a release, or after changing Tauri or the updater: Actions → update
+# install → Run workflow. The update is signed with a key made in the run.
+name: update install
+on:
+  workflow_dispatch:
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 xvfb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup update stable
+      - run: npm install -g @tauri-apps/cli@2
+      - run: npm --prefix desktop/frontend ci
+      - run: npm ci
+        working-directory: desktop/e2e
+      - run: npx playwright install --with-deps webkit
+        working-directory: desktop/e2e
+      # The app itself on Linux, before its update: the window tests run on
+      # macOS in ci, so this is where the Linux build is opened and used.
+      - name: The app runs on Linux
+        if: runner.os == 'Linux'
+        working-directory: desktop/e2e
+        run: |
+          npm --prefix ../frontend run build
+          cargo build -p recalc-desktop
+          xvfb-run -a node rerun.mjs
+      - name: An update installs and the app comes back on its board
+        working-directory: desktop/e2e
+        env:
+          TAURI_CLI: tauri
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node update-install.mjs; else node update-install.mjs; fi
