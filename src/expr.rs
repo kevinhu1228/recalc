@@ -548,7 +548,7 @@ fn tidy(n: f64) -> f64 {
     format!("{n:.14e}").parse().unwrap_or(n)
 }
 
-fn fmt_num(n: f64) -> String {
+pub(crate) fn fmt_num(n: f64) -> String {
     let n = tidy(n);
     if n.fract() == 0.0 && n.abs() < 9e15 {
         format!("{}", n as i64)
@@ -778,6 +778,20 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
                     }
                     Arg::Omitted => {}
                     Arg::Expr(ast) => values.push(eval_val(ast, lookup)?.display()),
+                }
+            }
+            // The earliest or latest of a column of dates.
+            if matches!(f, Func::Min | Func::Max)
+                && !values.iter().any(|v| parse_number(v).is_some())
+            {
+                let dates = values.iter().filter_map(|v| dates::parse(v));
+                let found = if f == Func::Min {
+                    dates.min()
+                } else {
+                    dates.max()
+                };
+                if let Some(d) = found {
+                    return Ok(Val::Date(d));
                 }
             }
             eval_agg(f, &values)

@@ -77,7 +77,8 @@ pub enum Cmd {
     },
     /// Load a board template (`name = content` lines; see examples/)
     Open { file: std::path::PathBuf },
-    /// Import a CSV file as literal cells, top-left field at --at
+    /// Import a CSV file as literal cells, top-left field at --at; or open an
+    /// Excel workbook (.xlsx) as this folder's board, when it's empty
     Import {
         /// The CSV file, or `-` for stdin (a script's output: `… | recalc import - --at C2`)
         file: std::path::PathBuf,
@@ -424,6 +425,19 @@ pub async fn run(cmd: Cmd) -> Result<Option<std::path::PathBuf>> {
             engine.drain().await?;
         }
         Cmd::Import { file, at } => {
+            if crate::xlsx::is_workbook(&file) {
+                let mut engine = Engine::open(&dir)?;
+                let report = crate::xlsx::import(&mut engine, &file, me())?;
+                engine.drain().await?;
+                println!("opened {}: {}", file.display(), report.summary());
+                for k in &report.kept {
+                    println!(
+                        "  {} {} is kept as {:?}: {}",
+                        k.cell, k.formula, k.value, k.why
+                    );
+                }
+                return Ok(None);
+            }
             // `-` reads the CSV from stdin, so a script can pipe its output in.
             let text = if file.as_os_str() == "-" {
                 let mut s = String::new();

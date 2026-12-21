@@ -1811,6 +1811,16 @@ void api.listen<string>("show-cell", (e) => {
 });
 void api.listen<string>("menu", (e) => actions.runAction(e.payload));
 // A file Finder handed the app that didn't open.
+// An Excel workbook is a board only once every cell is written.
+void api.listen<{ title: string; detail: string | null; kept: number }>("workbook", (e) => {
+  const { title, detail, kept } = e.payload;
+  if (detail === null) chrome.toast(title, 10 * 60_000);
+  else if (kept) {
+    document.getElementById("toast")?.remove();
+    chrome.notice(title, detail);
+  } else chrome.toast(`${title}${detail ? `: ${detail}` : ""}`, 5000);
+});
+
 void api.listen<string>("notice", (e) => chrome.notice("Couldn't open the board", e.payload));
 held.initHeld();
 void api.getBoard().then((snap) => {

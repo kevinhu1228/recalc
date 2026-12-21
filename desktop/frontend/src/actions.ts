@@ -126,7 +126,7 @@ export function initActions(ctx: ActionCtx) {
 
   actions = [
     { id: "file.new_board", menu: "File", label: "New Board…", shortcut: "⌘N", title: "Start a blank board, a document grid, an example or a template", run: ctx.openNew },
-    { id: "file.open", menu: "File", label: "Open…", shortcut: "⌘O", title: "Open a board, or a board someone exported to one file", run: () => void api.openFile().catch(ctx.oops) },
+    { id: "file.open", menu: "File", label: "Open…", shortcut: "⌘O", title: "Open a board, a board someone exported to one file, or an Excel workbook", run: () => void api.openFile().catch(ctx.oops) },
     { id: "file.open_board", menu: "File", label: "Open Folder…", title: "Open the board in a folder, such as a repo", run: () => void api.openBoard().catch(ctx.oops) },
     { id: "file.open_recent", menu: "File", label: "Open Recent…", run: () => void chrome.openRecents(ctx.oops) },
     { id: "file.template", menu: "File", label: "Insert Template…", title: "Add an example board's cells to this one", run: () => void chrome.openGallery() },

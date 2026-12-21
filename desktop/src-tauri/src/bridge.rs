@@ -30,6 +30,7 @@ const EVENTS: &[&str] = &[
     "show-cell",
     "show-session",
     "update-available",
+    "workbook",
     "update-progress",
 ];
 

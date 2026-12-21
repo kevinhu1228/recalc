@@ -3,6 +3,7 @@
 
 export const EXCEL_FUNCTIONS = [
   { name: "sumifs", sig: "sumifs(sum_range, range, criterion, ...)", what: "add up the rows where every range matches its criterion" },
+  { name: "countmatches", sig: "countmatches(range, criterion, ...)", what: "count the rows where every range matches, ignoring capitals (Excel's COUNTIFS)" },
   { name: "averageif", sig: "averageif(range, criterion[, average_range])", what: "average the cells beside those that match" },
   { name: "averageifs", sig: "averageifs(average_range, range, criterion, ...)", what: "average the rows where every range matches its criterion" },
   { name: "maxifs", sig: "maxifs(max_range, range, criterion, ...)", what: "the largest number in the rows that match" },

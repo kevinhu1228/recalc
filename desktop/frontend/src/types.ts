@@ -95,6 +95,8 @@ export interface Format {
   wrap?: boolean;
   /** Digits after the point for number, currency and percent (0–10). */
   decimals?: number;
+  /** A percent of a ratio whatever its size: 1.5 is 150%. From Excel. */
+  ratio?: boolean;
   /** ISO 4217 code; US dollars when unset. */
   currency?: string;
   /** Fills that follow the value; the first match wins over `fill`. */

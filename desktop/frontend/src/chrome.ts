@@ -553,14 +553,15 @@ export function openBoardInfo() {
   input.select();
 }
 
-export function toast(text: string) {
+/** A message that goes by itself, after `ms`; the next one replaces it. */
+export function toast(text: string, ms = 2600) {
   document.getElementById("toast")?.remove();
   const el = document.createElement("div");
   el.id = "toast";
   el.textContent = text;
   document.body.appendChild(el);
   window.setTimeout(() => el.classList.add("show"), 10);
-  window.setTimeout(() => el.remove(), 2600);
+  window.setTimeout(() => el.remove(), ms);
 }
 
 /** A yes/no question in the overlay; resolves false when dismissed. */
@@ -1117,7 +1118,7 @@ export function formatPanelBody(current: Format, value: string, apply: (patch: P
   row("Automatic", !current.num, shown || "1000.12", "", () => apply({ num: undefined }));
   for (const p of NUM_PRESETS) {
     const basis = shown || p.exemplar;
-    const sample = formatApplies(basis, p.id) ? formatValue(basis, p.id, { decimals: current.decimals, currency: current.currency }) : null;
+    const sample = formatApplies(basis, p.id) ? formatValue(basis, p.id, { decimals: current.decimals, currency: current.currency, ratio: current.ratio }) : null;
     row(p.label, current.num === p.id, sample, `${cell} isn't ${p.id === "date" ? "a date" : "a number"}`, () => apply({ num: p.id }));
   }
   num.appendChild(list);

@@ -1,6 +1,7 @@
 //! Boards: opening, recents, import, export, the column library.
 
 use super::*;
+use tauri::Emitter;
 
 // ---- boards: open another directory, recents, import, export, share ----
 
@@ -272,8 +273,11 @@ pub(crate) async fn open_file(
         None => match picked(|| {
             app.dialog()
                 .file()
-                .set_title("Open a board")
-                .add_filter("recalc board", &["recalc", "zip", "recalctemplate"])
+                .set_title("Open a board or an Excel workbook")
+                .add_filter(
+                    "recalc board",
+                    &["recalc", "zip", "recalctemplate", "xlsx", "xlsm"],
+                )
                 .blocking_pick_file()
         }) {
             Some(f) => f.into_path().map_err(|e| e.to_string())?,
@@ -297,6 +301,10 @@ pub(crate) fn open_path(
         switch_to(app, state, ptys, next, path);
         return Ok(Some(path.to_path_buf()));
     }
+    // Before the zip check: a workbook is a zip too.
+    if recalc::xlsx::is_workbook(path) {
+        return open_workbook(app, state, ptys, path).map(Some);
+    }
     if recalc::bundle::is_zip(path) {
         // Opening it points cells at the documents that came with it.
         let into = recalc::bundle::unzip(path).map_err(|e| format!("{e:#}"))?;
@@ -306,7 +314,7 @@ pub(crate) fn open_path(
     }
     if !super::is_template(path) {
         return Err(format!(
-            "{} isn't a board: open a .recalc board, an exported board's .zip, or a .recalctemplate",
+            "{} isn't a board: open a .recalc board, an exported board's .zip, a .recalctemplate, or an Excel .xlsx",
             path.display()
         ));
     }
@@ -332,6 +340,50 @@ pub(crate) fn open_path(
     }
     switch_to(app, state, ptys, next, &into);
     Ok(Some(into))
+}
+
+/// An Excel workbook as a new board in the boards folder, named for the
+/// workbook, which stays as it is.
+fn open_workbook(
+    app: &AppHandle,
+    state: &Shared,
+    ptys: &pty::Ptys,
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let name = path
+        .file_name()
+        .map_or("workbook".into(), |s| s.to_string_lossy().into_owned());
+    let stem = path
+        .file_stem()
+        .map_or("workbook".into(), |s| s.to_string_lossy().into_owned());
+    let say = |title: String, detail: Option<&str>, kept: usize| {
+        let _ = app.emit(
+            "workbook",
+            serde_json::json!({"title": title, "detail": detail, "kept": kept}),
+        );
+    };
+    say(format!("Opening {name}…"), None, 0);
+    let into = fresh_folder(&boards_home(), &stem)?;
+    let filled = Board::open(&into).and_then(|mut next| {
+        let report = recalc::xlsx::import(&mut next.engine, path, Actor::Human)
+            .map_err(|e| format!("{e:#}"))?;
+        Ok((next, report))
+    });
+    let (mut next, report) = match filled {
+        Ok(done) => done,
+        Err(e) => {
+            // A board that didn't come over isn't left half made.
+            let _ = std::fs::remove_dir_all(&into);
+            say(format!("Couldn't open {name}"), Some(""), 0);
+            return Err(e);
+        }
+    };
+    let said = report.summary();
+    next.engine.note_activity(&format!("opened {name}: {said}"));
+    switch_to(app, state, ptys, next, &into);
+    let detail = format!("{said}.");
+    say(format!("Opened {name}"), Some(&detail), report.kept.len());
+    Ok(into)
 }
 
 /// File → Export Board…: a copy of the board, and documents its cells name

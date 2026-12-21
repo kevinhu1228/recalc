@@ -668,6 +668,7 @@ export function cellFace(td: HTMLElement, cell: Cell) {
   const shown = formatValue(cell.kind === "agent_call" && !wraps ? plainLine(raw) : raw, cell.format?.num, {
     decimals: cell.format?.decimals,
     currency: cell.format?.currency,
+    ratio: cell.format?.ratio,
   });
   // The error shows on the face only when there is no last value; otherwise in the hover card.
   const err = errorMsg(cell.state);

@@ -52,6 +52,9 @@ static XL: &[Xl] = table! {
     "sumifs", "sumifs(sum_range, range, criterion, ...)", "add up the rows where every range matches its criterion", 3, ANY, |c| {
         Ok(Val::Num(c.matched()?.iter().sum()))
     };
+    "countmatches", "countmatches(range, criterion, ...)", "count the rows where every range matches, ignoring capitals (Excel's COUNTIFS)", 2, ANY, |c| {
+        Ok(Val::Num(c.keep(0)?.iter().filter(|k| **k).count() as f64))
+    };
     "averageif", "averageif(range, criterion[, average_range])", "average the cells beside those that match", 2, 3, averageif;
     "averageifs", "averageifs(average_range, range, criterion, ...)", "average the rows where every range matches its criterion", 3, ANY, |c| mean(&c.matched()?);
     "maxifs", "maxifs(max_range, range, criterion, ...)", "the largest number in the rows that match", 3, ANY, |c| {
@@ -569,18 +572,10 @@ impl Call<'_> {
     /// `sumifs` and its like: the numbers of the first range in the places
     /// where every range after it meets its criterion.
     fn matched(&self) -> Result<Vec<f64>, String> {
-        self.pairs(1)?;
         let values = self.range(0)?.cells;
-        let mut keep = vec![true; values.len()];
-        for i in (1..self.args.len()).step_by(2) {
-            let cells = self.range(i)?.cells;
-            if cells.len() != values.len() {
-                return Err("the ranges differ in size".into());
-            }
-            let wants = Criterion::new(&self.val(i + 1)?);
-            for (k, v) in keep.iter_mut().zip(&cells) {
-                *k &= wants.met(v);
-            }
+        let keep = self.keep(1)?;
+        if keep.len() != values.len() {
+            return Err("the ranges differ in size".into());
         }
         Ok(values
             .iter()
@@ -588,6 +583,23 @@ impl Call<'_> {
             .filter(|(_, k)| *k)
             .filter_map(|(v, _)| v.num())
             .collect())
+    }
+
+    /// Which places meet every range's criterion, from argument `from` on.
+    fn keep(&self, from: usize) -> Result<Vec<bool>, String> {
+        self.pairs(from)?;
+        let mut keep = vec![true; self.range(from)?.cells.len()];
+        for i in (from..self.args.len()).step_by(2) {
+            let cells = self.range(i)?.cells;
+            if cells.len() != keep.len() {
+                return Err("the ranges differ in size".into());
+            }
+            let wants = Criterion::new(&self.val(i + 1)?);
+            for (k, v) in keep.iter_mut().zip(&cells) {
+                *k &= wants.met(v);
+            }
+        }
+        Ok(keep)
     }
 
     fn rounded(&self, f: impl Fn(f64) -> f64) -> Result<Val, String> {
@@ -1130,6 +1142,13 @@ mod tests {
             ("MAXIFS(B2:B5,D2:D5,\"none\")", "0"),
             ("COUNTNUMBERS(A1:D5)", "8"),
             ("COUNTBLANK(D1:D5)", "1"),
+            ("COUNTMATCHES(D2:D5,\"PAID\")", "2"),
+            ("COUNTMATCHES(A2:A5,\"*desk*\",B2:B5,\"<100\")", "1"),
+            ("COUNTMATCHES(A2:A5,\"desk*\",B2:B5,\"<100\")", "1"),
+            ("MAX(C2:C5)", "2026-05-20"),
+            ("MIN(C2:C5)", "2026-03-01"),
+            ("MAX(C2:C5)-MIN(C2:C5)", "80"),
+            ("MAX(B2:B5)", "1200"),
             ("PRODUCT(F3:F4,2)", "10800"),
             ("SUMPRODUCT(B2:B3,F3:F4)", "123000"),
             ("ROUNDUP(3.2,0)", "4"),

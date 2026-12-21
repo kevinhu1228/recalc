@@ -151,6 +151,19 @@ impl Engine {
         out
     }
 
+    /// Write a whole board's cells at once: values as they are, whatever they
+    /// start with, then formulas over them.
+    pub fn fill_board(
+        &mut self,
+        values: Vec<(String, String)>,
+        formulas: Vec<(String, String)>,
+        by: Actor,
+    ) -> Result<()> {
+        self.write_literals(values, by.clone())?;
+        self.write_block(formulas, by)?;
+        Ok(())
+    }
+
     /// Import CSV with its top-left field at `at`, every field as a literal.
     /// Returns the cells it changed, as they were.
     pub fn import_csv(&mut self, text: &str, at: &str, by: Actor) -> Result<Vec<Was>> {

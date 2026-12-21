@@ -20,3 +20,4 @@ pub mod source;
 pub mod store;
 pub mod stream;
 pub mod trust;
+pub mod xlsx;

@@ -342,6 +342,10 @@ pub struct Format {
     /// Digits after the point for number, currency and percent (0–10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimals: Option<u8>,
+    /// A percent of a ratio whatever its size, as Excel has it: 1.5 is 150%.
+    /// Unset, a value over 1 is taken as a percentage already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ratio: bool,
     /// The currency, as an ISO 4217 code (EUR, GBP, JPY); US dollars when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,

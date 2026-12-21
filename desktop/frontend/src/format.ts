@@ -70,7 +70,7 @@ export function formatClasses(f: Format | null | undefined, value = ""): string[
 
 /** A number preset applied to a value that parses; other text is unchanged.
  * Dates render as ISO so they sort and grep. */
-export function formatValue(value: string, num: Format["num"] | undefined, opts: { decimals?: number; currency?: string } = {}): string {
+export function formatValue(value: string, num: Format["num"] | undefined, opts: { decimals?: number; currency?: string; ratio?: boolean } = {}): string {
   if (!num || num === "text") return value;
   const trimmed = value.trim();
   if (num === "date") {
@@ -97,7 +97,7 @@ export function formatValue(value: string, num: Format["num"] | undefined, opts:
     case "percent": {
       // A ratio (0.125) reads as 12.5%; a value already over 1 is taken as
       // a percentage typed as such, so 12.5 also reads as 12.5%.
-      const pct = Math.abs(n) <= 1 && !trimmed.endsWith("%") ? n * 100 : n;
+      const pct = (opts.ratio || Math.abs(n) <= 1) && !trimmed.endsWith("%") ? n * 100 : n;
       return `${pct.toLocaleString(undefined, d === undefined ? { maximumFractionDigits: 2 } : { minimumFractionDigits: d, maximumFractionDigits: d })}%`;
     }
   }
