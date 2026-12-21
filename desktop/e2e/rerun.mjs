@@ -18,7 +18,7 @@ async function check(name, f) {
     console.log(`ok   ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
   } catch (e) {
     failed++;
-    console.log(`FAIL ${name}\n     ${String(e.stack ?? e).split("\n").slice(0, 8).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(e.stack ?? e).split("\n").slice(0, 30).join("\n     ")}`);
   }
 }
 
