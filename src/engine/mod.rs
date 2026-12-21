@@ -466,6 +466,13 @@ impl Engine {
                     self.news = true;
                 }
             }
+            // Another process may have deleted it mid-run: there's nowhere for
+            // the answer to go.
+            if let Some(tx) = self.stoppers.remove(name) {
+                let _ = tx.send(());
+                self.store.clear_running(name);
+            }
+            self.bump_gen(name);
             self.watch_dirty |= old.kind == CellKind::Command;
             for dep in &old.deps {
                 if let Some(set) = self.dependents.get_mut(dep) {

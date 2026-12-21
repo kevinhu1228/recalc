@@ -5662,3 +5662,31 @@ async fn today_moves_on_with_the_day() {
     assert_eq!(value(&e, "A1"), today);
     assert_eq!(e.cells["C1"].state, CellState::Stale);
 }
+
+/// Another process may delete a cell while it runs: an agent, `git checkout`.
+#[tokio::test]
+async fn a_cell_deleted_on_disk_while_it_runs_stops_quietly() {
+    let (d, mut e) =
+        engine_with_agents("[agents]\nmine = \"echo x >> started; sleep 2; echo late >> done\"\n");
+    let mut watch = e.watch().unwrap();
+    e.set("A1", "@mine('go')", Actor::Human).unwrap();
+    e.set("B1", "=A1&'!'", Actor::Human).unwrap();
+    e.trigger("A1", Actor::Human).unwrap();
+    for _ in 0..100 {
+        if d.path().join("started").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Store::open(d.path()).unwrap().delete("A1").unwrap();
+    for _ in 0..150 {
+        e.pump(&mut watch).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!e.cells.contains_key("A1"), "it stays deleted");
+    assert_eq!(e.agents_running, 0);
+    assert!(!d.path().join("done").exists(), "its run was stopped");
+    // The place is free for another.
+    e.set("A1", "2", Actor::Human).unwrap();
+    assert_eq!(value(&e, "B1"), "2!");
+}
