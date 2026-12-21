@@ -2318,6 +2318,93 @@ async fn fill_down_shifts_and_computes() {
     assert_eq!(changed[0], ("B2".to_string(), String::new()));
 }
 
+/// `=B2*C2`, typed as in Excel, follows a fill, a paste, and rows coming and
+/// going, exactly as `={B2}*{C2}` does.
+#[tokio::test]
+async fn references_without_braces_move_like_braced_ones() {
+    let (_d, mut e) = engine();
+    for (row, (price, qty)) in [("250", "2"), ("100", "4"), ("40", "10")]
+        .iter()
+        .enumerate()
+    {
+        e.set(&format!("B{}", row + 2), price, Actor::Human)
+            .unwrap();
+        e.set(&format!("C{}", row + 2), qty, Actor::Human).unwrap();
+    }
+    e.set("rate", "2", Actor::Human).unwrap();
+    e.set("D2", "=B2*C2", Actor::Human).unwrap();
+    e.set("E2", "={B2}*{C2}", Actor::Human).unwrap();
+    // Anchors, a sheet, a string that looks like a cell, a function, a name.
+    let mixed = "=if(B2 > 1, round(Sheet1!$C2 * rate, 0), 'B2 is low')";
+    e.set("F2", mixed, Actor::Human).unwrap();
+    for col in ["D", "E", "F"] {
+        e.fill(
+            &format!("{col}2"),
+            &format!("{col}4"),
+            Fill::Down,
+            Actor::Human,
+        )
+        .unwrap();
+    }
+    for col in ["D", "E"] {
+        assert_eq!(
+            [2, 3, 4].map(|r| value(&e, &format!("{col}{r}"))),
+            ["500", "400", "400"],
+            "column {col}"
+        );
+    }
+    assert_eq!(
+        e.cells["F4"].source.as_deref(),
+        Some("=if(B4 > 1, round(Sheet1!$C4 * rate, 0), 'B2 is low')")
+    );
+    assert_eq!(value(&e, "F4"), "20");
+
+    // A row above: the formula follows its cells, and keeps following them.
+    e.insert(None, Axis::Rows, 2, 1, Actor::Human).unwrap();
+    assert_eq!(e.cells["D4"].source.as_deref(), Some("=B4*C4"));
+    e.set("B4", "110", Actor::Human).unwrap();
+    assert_eq!(value(&e, "D4"), "440");
+    // A deleted cell is said to be gone, not read from its neighbour.
+    e.delete(None, Axis::Cols, 3, 1, Actor::Human).unwrap();
+    assert_eq!(e.cells["C4"].source.as_deref(), Some("=B4*#REF!"));
+    assert!(
+        matches!(&e.cells["C4"].state, CellState::Error(m) if m.contains("deleted")),
+        "{:?}",
+        e.cells["C4"].state
+    );
+
+    // Copy and paste shifts it too.
+    e.paste_sources("H8", "H4", &[vec![Some("=B4+1".into())]], Actor::Human)
+        .unwrap();
+    assert_eq!(e.cells["H8"].source.as_deref(), Some("=B8+1"));
+}
+
+/// Only a formula has bare references: a command's or a prompt's words are
+/// words, and a formula that doesn't parse moves whole or not at all.
+#[test]
+fn bare_words_move_only_in_formulas() {
+    for (src, down_one) in [
+        ("=B2+B$2+$B2+$B$2", "=B3+B$2+$B3+$B$2"),
+        ("= 'My Notes'!A2 & \"A2\"", "= 'My Notes'!A3 & \"A2\""),
+        ("=SUM(B2:B4)", "=SUM(B3:B5)"),
+        ("=IF(B2=250, C2, 0)", "=IF(B3=250, C3, 0)"),
+        (
+            "=total + FY1 (B2) + b2 + _B2",
+            "=total + FY1 (B3) + b2 + _B2",
+        ),
+        ("={B2.nope} + {#REF!} + B2", "={B2.nope} + {#REF!} + B3"),
+        ("=B2 & \"é B2", "=B3 & \"é B2"),
+        ("=é + B2", "=é + B3"),
+        ("$ awk B2 {A2}", "$ awk B2 {A3}"),
+        (
+            "@claude('compare B2 with {A2}')",
+            "@claude('compare B2 with {A3}')",
+        ),
+    ] {
+        assert_eq!(shift_refs(src, 0, 1), down_one, "{src}");
+    }
+}
+
 #[tokio::test]
 async fn fill_right_shifts_ranges_and_named_refs_stay() {
     let (_d, mut e) = engine();

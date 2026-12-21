@@ -480,6 +480,28 @@ pub(super) fn rewritten_is_ref(out: &str) -> bool {
     out.ends_with("{#REF!")
 }
 
+/// Rewrite the references a formula makes without braces (`=B2*C2`) through
+/// `f`; None leaves one as written. In a command or a prompt a plain word is
+/// only a word, so those pass through.
+fn map_bare(src: &str, f: &dyn Fn(&str) -> Option<String>) -> String {
+    if CellKind::of_source(src) != CellKind::Expr {
+        return src.to_string();
+    }
+    // Past the `=` that makes it a formula.
+    let at = src.find('=').map_or(0, |i| i + 1);
+    let mut out = src[..at].to_string();
+    let mut done = at;
+    for span in expr::bare_refs(&src[at..]) {
+        let (start, end) = (span.start + at, span.end + at);
+        out.push_str(&src[done..start]);
+        let written = &src[start..end];
+        out.push_str(&f(written).unwrap_or_else(|| written.to_string()));
+        done = end;
+    }
+    out.push_str(&src[done..]);
+    out
+}
+
 /// Shift every A1 reference in a def source by (dcol, drow), as fill does.
 /// A `$` anchor pins that axis; named cells are absolute and `${...}` is
 /// shell syntax, so both pass through.
@@ -494,8 +516,9 @@ pub(super) fn shift_refs(src: &str, dcol: i64, drow: i64) -> String {
             A1Ref::parse(rest)?.shifted(dcol, drow)?
         ))
     };
+    let src = map_bare(src, &shift_name);
     let mut out = String::new();
-    let mut rest = src;
+    let mut rest = src.as_str();
     while let Some(open) = rest.find('{') {
         let shell_var = rest[..open].ends_with('$');
         out.push_str(&rest[..=open]);
@@ -628,8 +651,11 @@ pub(super) fn remap_refs(
         relabel(name, f)
     };
     let is_ref = |name: &str| parts(name).is_some();
+    let src = map_bare(src, &|name| {
+        is_ref(name).then(|| rename(name, cell).unwrap_or_else(|| "#REF!".to_string()))
+    });
     let mut out = String::new();
-    let mut rest = src;
+    let mut rest = src.as_str();
     while let Some(open) = rest.find('{') {
         let shell_var = rest[..open].ends_with('$');
         out.push_str(&rest[..=open]);
@@ -723,9 +749,9 @@ pub(super) fn remap_refs(
 /// Rewrite every reference that names sheet `from` (whatever its capitals):
 /// to `to` when renamed, `#REF!` when the sheet is deleted (`to` is None).
 /// Braced references move in every kind of source; a formula's bare
-/// `Notes!A2` moves too (`formula`), but never text inside its strings, and
-/// a command's or prompt's plain words stay as written.
-pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>, formula: bool) -> String {
+/// `Notes!A2` moves too, but never text inside its strings, and a command's or
+/// prompt's plain words stay as written.
+pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>) -> String {
     let names_it = |item: &str| -> bool {
         crate::model::ref_sheet(item.trim())
             .and_then(|(sheet, _)| sheet)
@@ -742,18 +768,12 @@ pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>, formula: b
             None => "#REF!".to_string(),
         })
     };
-    let bare = |text: &str| -> String {
-        if formula {
-            retarget_bare(text, from, to)
-        } else {
-            text.to_string()
-        }
-    };
+    let src = map_bare(src, &swap);
     let mut out = String::new();
-    let mut rest = src;
+    let mut rest = src.as_str();
     while let Some(open) = rest.find('{') {
         let shell_var = rest[..open].ends_with('$');
-        out.push_str(&bare(&rest[..=open]));
+        out.push_str(&rest[..=open]);
         rest = &rest[open + 1..];
         let Some(close) = rest.find('}') else { break };
         let body = &rest[..close];
@@ -791,102 +811,6 @@ pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>, formula: b
         out.push('}');
         rest = &rest[close + 1..];
     }
-    out.push_str(&bare(rest));
-    out
-}
-
-/// A formula's text outside braces: bare `Notes!A2` and `'My Notes'!A2`
-/// naming `from` are retargeted; strings and everything else are copied.
-fn retarget_bare(text: &str, from: &str, to: Option<&str>) -> String {
-    // After a sheet: `!` (not `!=`), then an A1 reference with any anchors.
-    let a1_after = |at: usize| -> Option<usize> {
-        let tail = text.get(at..)?;
-        if !tail.starts_with('!') || tail.starts_with("!=") {
-            return None;
-        }
-        let len = tail[1..]
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '$')
-            .unwrap_or(tail.len() - 1);
-        A1Ref::parse(&tail[1..1 + len]).map(|_| at + 1 + len)
-    };
-    let replace = |out: &mut String, sheet: &str, whole: &str, a1: &str| {
-        if !sheet.eq_ignore_ascii_case(from) {
-            out.push_str(whole);
-            return;
-        }
-        match to {
-            Some(to) => {
-                out.push_str(&crate::model::quote_sheet(to));
-                out.push('!');
-                out.push_str(a1);
-            }
-            None => out.push_str("#REF!"),
-        }
-    };
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(c) = text[i..].chars().next() {
-        if c == '\'' {
-            // A quoted sheet (`'It''s'!A1`) or a string.
-            let mut j = i + 1;
-            let mut sheet = String::new();
-            let mut closed = None;
-            while let Some(d) = text[j..].chars().next() {
-                if d == '\'' {
-                    if text[j + 1..].starts_with('\'') {
-                        sheet.push('\'');
-                        j += 2;
-                        continue;
-                    }
-                    closed = Some(j);
-                    break;
-                }
-                sheet.push(d);
-                j += d.len_utf8();
-            }
-            if let Some(end) = closed.and_then(|j| a1_after(j + 1)) {
-                let bang = closed.expect("closed") + 1;
-                replace(&mut out, &sheet, &text[i..end], &text[bang + 1..end]);
-                i = end;
-                continue;
-            }
-            // A string: copied to its closing quote, as the lexer reads it.
-            let close = text[i + 1..]
-                .find('\'')
-                .map_or(text.len(), |k| i + 1 + k + 1);
-            out.push_str(&text[i..close]);
-            i = close;
-            continue;
-        }
-        if c == '"' {
-            let close = text[i + 1..]
-                .find('"')
-                .map_or(text.len(), |k| i + 1 + k + 1);
-            out.push_str(&text[i..close]);
-            i = close;
-            continue;
-        }
-        let word_start = c.is_ascii_alphabetic() || c == '_';
-        let after_word = text[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_' || p == '.');
-        if word_start && !after_word {
-            let len = text[i..]
-                .find(|d: char| !d.is_ascii_alphanumeric() && d != '_')
-                .unwrap_or(text.len() - i);
-            let word = &text[i..i + len];
-            if let Some(end) = a1_after(i + len) {
-                replace(&mut out, word, &text[i..end], &text[i + len + 1..end]);
-                i = end;
-                continue;
-            }
-            out.push_str(word);
-            i += len;
-            continue;
-        }
-        out.push(c);
-        i += c.len_utf8();
-    }
+    out.push_str(rest);
     out
 }

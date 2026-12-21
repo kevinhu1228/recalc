@@ -12,12 +12,9 @@ impl Engine {
         // board takes the name; otherwise references by it mean this board's first.
         let mut first_as: Option<String> = None;
         let retarget = |content: &str, alias: &Option<String>, first: &str| match alias {
-            Some(a) if !a.eq_ignore_ascii_case(first) => super::structure::retarget_sheet(
-                content,
-                a,
-                Some(first),
-                content.trim_start().starts_with('='),
-            ),
+            Some(a) if !a.eq_ignore_ascii_case(first) => {
+                super::structure::retarget_sheet(content, a, Some(first))
+            }
             _ => content.to_string(),
         };
         let mut lines = text.lines().enumerate();

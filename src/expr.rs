@@ -839,160 +839,186 @@ fn quoted_sheet_ref(src: &str, i: usize) -> Option<usize> {
     }
 }
 
+/// What a formula says once a cell it read was deleted (see `remap_refs`).
+const DELETED: &str =
+    "refers to a cell that was deleted (#REF!); undo the delete, or point it at another cell";
+
+/// The token starting at byte `i` (None for a blank), and where the next one
+/// starts.
+fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
+    let bytes = src.as_bytes();
+    let c = bytes[i] as char;
+    Ok(match c {
+        ' ' | '\t' | '\n' => (None, i + 1),
+        '(' => (Some(Tok::LParen), i + 1),
+        ')' => (Some(Tok::RParen), i + 1),
+        ',' => (Some(Tok::Comma), i + 1),
+        '+' => (Some(Tok::Op(Op::Add)), i + 1),
+        '&' => (Some(Tok::Op(Op::Concat)), i + 1),
+        '-' => (Some(Tok::Op(Op::Sub)), i + 1),
+        '*' => (Some(Tok::Op(Op::Mul)), i + 1),
+        '/' => (Some(Tok::Op(Op::Div)), i + 1),
+        '%' => (Some(Tok::Op(Op::Mod)), i + 1),
+        '=' | '!' | '<' | '>' => {
+            let two = bytes.get(i + 1) == Some(&b'=');
+            let op = match (c, two) {
+                ('=', true) => Op::Eq,
+                ('!', true) => Op::Ne,
+                ('<', true) => Op::Le,
+                ('>', true) => Op::Ge,
+                ('<', false) => Op::Lt,
+                ('>', false) => Op::Gt,
+                _ => return Err(format!("unexpected {c:?}")),
+            };
+            (Some(Tok::Op(op)), i + if two { 2 } else { 1 })
+        }
+        '#' if src[i..].starts_with("#REF!") => return Err(DELETED.into()),
+        '\'' | '"' => {
+            // `'My Notes'!A2` (`''` is an apostrophe in a sheet's name):
+            // a quoted sheet, then an A1 ref, not `!=`.
+            if let Some(stop) = (c == '\'').then(|| quoted_sheet_ref(src, i)).flatten() {
+                let name = ref_name(&src[i..stop])
+                    .ok_or_else(|| format!("bad reference {}", &src[i..stop]))?;
+                return Ok((Some(Tok::Ref(name)), stop));
+            }
+            let end = src[i + 1..]
+                .find(c)
+                .ok_or_else(|| format!("unterminated string starting at {c}"))?;
+            (
+                Some(Tok::Str(src[i + 1..i + 1 + end].to_string())),
+                i + end + 2,
+            )
+        }
+        '{' => {
+            let end = src[i..].find('}').ok_or("unterminated {")? + i;
+            let body = &src[i + 1..end];
+            if body.trim() == "#REF!" {
+                return Err(DELETED.into());
+            }
+            // `{a, b, C3}`: a list of cells, accepted wherever a range is.
+            if body.contains(',') {
+                let mut names = Vec::new();
+                for item in body.split(',') {
+                    let item = item.trim();
+                    let (core, meta) = split_meta(item);
+                    let name = ref_name(core).ok_or_else(|| {
+                        format!("bad reference {{{item}}} in the list {{{body}}}")
+                    })?;
+                    names.push(match meta {
+                        Some(m) => format!("{name}.{m}"),
+                        None => name,
+                    });
+                }
+                return Ok((Some(Tok::Range(names)), end + 1));
+            }
+            let (core, meta) = match body.trim().rsplit_once('.') {
+                Some((core, m)) if META.contains(&m) => (core, Some(m)),
+                Some((_, m)) if m.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    return Err(format!(
+                        "bad reference {{{body}}}: a cell's .{m} isn't something a formula can read; it can read .{}",
+                        META.join(", .")
+                    ))
+                }
+                _ => (body, None),
+            };
+            let with_meta = |n: String| match meta {
+                Some(m) => format!("{n}.{m}"),
+                None => n,
+            };
+            let tok = match core.split_once(':') {
+                Some((from, to)) => {
+                    let cells = range_cells(from.trim(), to.trim())
+                        .ok_or_else(|| format!("bad range {{{body}}}"))?;
+                    Tok::Range(cells.into_iter().map(with_meta).collect())
+                }
+                None => match ref_name(core) {
+                    Some(name) => Tok::Ref(with_meta(name)),
+                    None => return Err(format!("bad reference {{{body}}}")),
+                },
+            };
+            (Some(tok), end + 1)
+        }
+        '0'..='9' | '.' => {
+            let end = src[i..]
+                .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
+                .map_or(src.len(), |e| e + i);
+            let n: f64 = src[i..end]
+                .parse()
+                .map_err(|_| format!("bad number {:?}", &src[i..end]))?;
+            (Some(Tok::Num(n)), end)
+        }
+        _ if c.is_ascii_alphabetic() || c == '_' => {
+            let end = src[i..]
+                .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .map_or(src.len(), |e| e + i);
+            // `Notes!A2` unbraced: a sheet, then an A1 ref (not `!=`).
+            if bytes.get(end) == Some(&b'!') && bytes.get(end + 1) != Some(&b'=') {
+                let stop = src[end + 1..]
+                    .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '$')
+                    .map_or(src.len(), |e| e + end + 1);
+                let name = ref_name(&src[i..stop])
+                    .ok_or_else(|| format!("bad reference {}", &src[i..stop]))?;
+                return Ok((Some(Tok::Ref(name)), stop));
+            }
+            (Some(Tok::Ident(src[i..end].to_string())), end)
+        }
+        _ => return Err(format!("unexpected {c:?}")),
+    })
+}
+
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
     let mut toks = Vec::new();
-    let bytes = src.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        match c {
-            ' ' | '\t' | '\n' => i += 1,
-            '(' => {
-                toks.push(Tok::LParen);
-                i += 1;
-            }
-            ')' => {
-                toks.push(Tok::RParen);
-                i += 1;
-            }
-            ',' => {
-                toks.push(Tok::Comma);
-                i += 1;
-            }
-            '+' => {
-                toks.push(Tok::Op(Op::Add));
-                i += 1;
-            }
-            '&' => {
-                toks.push(Tok::Op(Op::Concat));
-                i += 1;
-            }
-            '-' => {
-                toks.push(Tok::Op(Op::Sub));
-                i += 1;
-            }
-            '*' => {
-                toks.push(Tok::Op(Op::Mul));
-                i += 1;
-            }
-            '/' => {
-                toks.push(Tok::Op(Op::Div));
-                i += 1;
-            }
-            '%' => {
-                toks.push(Tok::Op(Op::Mod));
-                i += 1;
-            }
-            '=' | '!' | '<' | '>' => {
-                let two = bytes.get(i + 1) == Some(&b'=');
-                let op = match (c, two) {
-                    ('=', true) => Op::Eq,
-                    ('!', true) => Op::Ne,
-                    ('<', true) => Op::Le,
-                    ('>', true) => Op::Ge,
-                    ('<', false) => Op::Lt,
-                    ('>', false) => Op::Gt,
-                    _ => return Err(format!("unexpected {c:?}")),
-                };
-                toks.push(Tok::Op(op));
-                i += if two { 2 } else { 1 };
-            }
-            '\'' | '"' => {
-                // `'My Notes'!A2` (`''` is an apostrophe in a sheet's name):
-                // a quoted sheet, then an A1 ref, not `!=`.
-                if let Some(stop) = (c == '\'').then(|| quoted_sheet_ref(src, i)).flatten() {
-                    let name = ref_name(&src[i..stop])
-                        .ok_or_else(|| format!("bad reference {}", &src[i..stop]))?;
-                    toks.push(Tok::Ref(name));
-                    i = stop;
-                    continue;
-                }
-                let end = src[i + 1..]
-                    .find(c)
-                    .ok_or_else(|| format!("unterminated string starting at {c}"))?;
-                toks.push(Tok::Str(src[i + 1..i + 1 + end].to_string()));
-                i += end + 2;
-            }
-            '{' => {
-                let end = src[i..].find('}').ok_or("unterminated {")? + i;
-                let body = &src[i + 1..end];
-                // `{a, b, C3}`: a list of cells, accepted wherever a range is.
-                if body.contains(',') {
-                    let mut names = Vec::new();
-                    for item in body.split(',') {
-                        let item = item.trim();
-                        let (core, meta) = split_meta(item);
-                        let name = ref_name(core).ok_or_else(|| {
-                            format!("bad reference {{{item}}} in the list {{{body}}}")
-                        })?;
-                        names.push(match meta {
-                            Some(m) => format!("{name}.{m}"),
-                            None => name,
-                        });
-                    }
-                    toks.push(Tok::Range(names));
-                    i = end + 1;
-                    continue;
-                }
-                let (core, meta) = match body.trim().rsplit_once('.') {
-                    Some((core, m)) if META.contains(&m) => (core, Some(m)),
-                    Some((_, m)) if m.chars().all(|c| c.is_ascii_alphabetic()) => {
-                        return Err(format!(
-                            "bad reference {{{body}}}: a cell's .{m} isn't something a formula can read; it can read .{}",
-                            META.join(", .")
-                        ))
-                    }
-                    _ => (body, None),
-                };
-                let with_meta = |n: String| match meta {
-                    Some(m) => format!("{n}.{m}"),
-                    None => n,
-                };
-                match core.split_once(':') {
-                    Some((from, to)) => {
-                        let cells = range_cells(from.trim(), to.trim())
-                            .ok_or_else(|| format!("bad range {{{body}}}"))?;
-                        toks.push(Tok::Range(cells.into_iter().map(with_meta).collect()));
-                    }
-                    None => match ref_name(core) {
-                        Some(name) => toks.push(Tok::Ref(with_meta(name))),
-                        None => return Err(format!("bad reference {{{body}}}")),
-                    },
-                }
-                i = end + 1;
-            }
-            '0'..='9' | '.' => {
-                let end = src[i..]
-                    .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
-                    .map_or(src.len(), |e| e + i);
-                let n: f64 = src[i..end]
-                    .parse()
-                    .map_err(|_| format!("bad number {:?}", &src[i..end]))?;
-                toks.push(Tok::Num(n));
-                i = end;
-            }
-            _ if c.is_ascii_alphabetic() || c == '_' => {
-                let end = src[i..]
-                    .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                    .map_or(src.len(), |e| e + i);
-                // `Notes!A2` unbraced: a sheet, then an A1 ref (not `!=`).
-                if bytes.get(end) == Some(&b'!') && bytes.get(end + 1) != Some(&b'=') {
-                    let stop = src[end + 1..]
-                        .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '$')
-                        .map_or(src.len(), |e| e + end + 1);
-                    let name = ref_name(&src[i..stop])
-                        .ok_or_else(|| format!("bad reference {}", &src[i..stop]))?;
-                    toks.push(Tok::Ref(name));
-                    i = stop;
-                    continue;
-                }
-                toks.push(Tok::Ident(src[i..end].to_string()));
-                i = end;
-            }
-            _ => return Err(format!("unexpected {c:?}")),
-        }
+    while i < src.len() {
+        let (tok, next) = next_tok(src, i)?;
+        toks.extend(tok);
+        i = next;
     }
     Ok(toks)
+}
+
+/// Where a formula names a cell without braces: `B2`, `Notes!$A$1`,
+/// `'My Notes'!A2`. Read with the formula's own tokens, so text in strings, in
+/// braces and function names (`LOG10(`) aren't taken for cells. What a formula
+/// can't read yet (`$B$2`, `A1:B3`) is stepped over, so a formula that doesn't
+/// compute has all its references found or none of them mangled.
+pub fn bare_refs(src: &str) -> Vec<std::ops::Range<usize>> {
+    let word = |i: usize, extra: &str| {
+        src[i..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && !extra.contains(c))
+            .unwrap_or(src.len() - i)
+    };
+    let is_ref = |i: usize, len: usize| crate::model::A1Ref::parse(&src[i..i + len]).is_some();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(c) = src[i..].chars().next() {
+        i = match (c, next_tok(src, i)) {
+            // Braces are the caller's, whatever is in them.
+            ('{', _) => match src[i..].find('}') {
+                Some(n) => i + n + 1,
+                None => break,
+            },
+            // A string with no end.
+            ('"' | '\'', Err(_)) => break,
+            // A reference with its sheet.
+            (_, Ok((Some(Tok::Ref(_)), next))) => {
+                out.push(i..next);
+                next
+            }
+            // `B2`, and with its anchors `$B$2`; not a function, nor a name.
+            ('$' | '_' | 'a'..='z' | 'A'..='Z', _) => {
+                let len = word(i, "$_").max(1);
+                let called = src[i + len..].trim_start().starts_with('(');
+                if !called && is_ref(i, len) {
+                    out.push(i..i + len);
+                }
+                i + len
+            }
+            (_, Ok((_, next))) => next,
+            (_, Err(_)) => i + c.len_utf8(),
+        };
+    }
+    out
 }
 
 struct Parser {

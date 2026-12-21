@@ -305,8 +305,7 @@ impl Engine {
             .filter_map(|c| c.source.clone().map(|s| (c.name.clone(), s)))
             .collect();
         for (name, src) in sources {
-            let formula = self.cells[&name].kind == CellKind::Expr;
-            let rewritten = super::structure::retarget_sheet(&src, from, to, formula);
+            let rewritten = super::structure::retarget_sheet(&src, from, to);
             if rewritten == src {
                 continue;
             }
