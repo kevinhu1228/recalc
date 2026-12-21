@@ -146,20 +146,14 @@ async fn set_cell(
         }
         _ => content,
     };
-    let prev = board.content_of(&name);
-    let changed = prev != content;
-    let literal = board.engine.cell(&name).is_some_and(|c| c.source.is_none());
+    let was = board.engine.was(&name);
     board
         .engine
         .set(&name, &content, Actor::Human)
         .map_err(|e| e.to_string())?;
     // An unchanged commit (Enter on a cell) must not eat the redo history.
-    if changed {
-        board.record([Undo::Edit {
-            name,
-            content: prev,
-            literal,
-        }]);
+    if was.content() != content {
+        board.record_edits(vec![was]);
     }
     board::emit_changes(&app, &mut board);
     Ok(warning)
@@ -200,9 +194,7 @@ async fn delete_cells(
         .engine
         .delete_many(&deletable, Actor::Human)
         .map_err(|e| e.to_string())?;
-    if !removed.is_empty() {
-        board.record_edits(removed);
-    }
+    board.record_edits(removed);
     board::emit_changes(&app, &mut board);
     Ok(kept)
 }
@@ -276,25 +268,10 @@ fn apply_undo(engine: &mut Engine, entry: &Undo) -> Result<(Undo, String), Strin
             }
             Ok((Undo::Group(inverses), touched))
         }
-        Undo::Edit {
-            name,
-            content,
-            literal,
-        } => {
-            let inverse = Undo::Edit {
-                name: name.clone(),
-                content: engine.content(name).unwrap_or_default(),
-                literal: engine.cell(name).is_some_and(|c| c.source.is_none()),
-            };
-            let done = if *literal {
-                engine
-                    .set_literals(vec![(name.clone(), content.clone())], by)
-                    .map(|_| ())
-            } else {
-                engine.set(name, content, by)
-            };
-            done.map_err(|e| e.to_string())?;
-            Ok((inverse, name.clone()))
+        Undo::Edit(cells) => {
+            let inverse = engine.restore(cells, by).map_err(|e| e.to_string())?;
+            let first = cells.first().map(|w| w.name.clone());
+            Ok((Undo::Edit(inverse), first.unwrap_or_default()))
         }
         Undo::Answer { name, to, .. } => {
             let now = engine
@@ -459,37 +436,17 @@ async fn paste_values(
     Ok(changed)
 }
 
-/// Records whether each cell held a literal, so undo restores text as text.
 fn paste_values_on(
     board: &mut Board,
     at: &str,
     block: &[Vec<Option<String>>],
 ) -> Result<usize, String> {
-    use recalc::model::{a1_coord, a1_name};
-    let Some((c0, r0)) = a1_coord(at) else {
-        return Err(format!("paste needs an A1 anchor, got {at:?}"));
-    };
-    let was_literal: std::collections::HashSet<String> = block
-        .iter()
-        .enumerate()
-        .flat_map(|(r, row)| {
-            row.iter()
-                .enumerate()
-                .filter(|(_, v)| v.is_some())
-                .map(move |(c, _)| a1_name(c0 + c as u32, r0 + r as u32))
-        })
-        .filter(|n| board.engine.cell(n).is_some_and(|c| c.source.is_none()))
-        .collect();
     let changed = board
         .engine
         .paste_values(at, block, Actor::Human)
         .map_err(|e| e.to_string())?;
     let n = changed.len();
-    board.record(changed.into_iter().map(|(name, content)| Undo::Edit {
-        literal: was_literal.contains(&name),
-        name,
-        content,
-    }));
+    board.record_edits(changed);
     Ok(n)
 }
 
@@ -882,13 +839,13 @@ async fn resolve_decision(
         .cell(&name)
         .and_then(|c| c.decision.as_ref())
         .is_some_and(|d| d.options.iter().any(|o| o.value == "pin"));
-    let before = board.content_of(&name);
+    let before = board.engine.was(&name);
     board
         .engine
         .resolve_decision(&name, choice, Actor::Human)
         .map_err(|e| e.to_string())?;
-    if is_edit && board.content_of(&name) != before {
-        board.record_edits([(name.clone(), before)]);
+    if is_edit && board.content_of(&name) != before.content() {
+        board.record_edits(vec![before]);
     }
     board::emit_changes(&app, &mut board);
     Ok(())
@@ -942,7 +899,7 @@ async fn adopt_suggestion(
 ) -> Result<(), String> {
     let mut board = state.lock();
     let was = board.engine.answer_state(&name);
-    let content = board.content_of(&name);
+    let before = board.engine.was(&name);
     let source = board.engine.cell(&name).and_then(|c| c.source.clone());
     board
         .engine
@@ -957,11 +914,7 @@ async fn adopt_suggestion(
             to: Box::new(was),
             left: Box::new(left),
         },
-        _ => Undo::Edit {
-            name,
-            content,
-            literal: source.is_none(),
-        },
+        _ => Undo::Edit(vec![before]),
     }]);
     board::emit_changes(&app, &mut board);
     Ok(())
@@ -1235,14 +1188,6 @@ mod tests {
         assert_eq!(copy_name(std::path::Path::new("/repos/api")), "api copy");
     }
 
-    fn edit(name: &str, content: &str) -> Undo {
-        Undo::Edit {
-            name: name.into(),
-            content: content.into(),
-            literal: false,
-        }
-    }
-
     fn src(engine: &Engine, name: &str) -> Option<String> {
         engine.content(name)
     }
@@ -1252,7 +1197,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut engine = Engine::open(dir.path()).unwrap();
         engine.set("A1", "1", Actor::Human).unwrap();
-        let mut undo = vec![edit("A1", &engine.content("A1").unwrap())];
+        let mut undo = vec![Undo::Edit(vec![engine.was("A1")])];
         let mut redo = Vec::new();
         engine.set("A1", "2", Actor::Human).unwrap();
 
@@ -1274,7 +1219,7 @@ mod tests {
         engine.set("A2", "2", Actor::Human).unwrap();
         engine.set("B1", "= {A1} * 2", Actor::Human).unwrap();
         let filled = engine.fill("B1", "B2", Fill::Down, Actor::Human).unwrap();
-        let mut undo: Vec<Undo> = filled.iter().map(|(n, c)| edit(n, c)).collect();
+        let mut undo = vec![Undo::Edit(filled)];
         let mut redo = Vec::new();
         let touched = step(&mut engine, &mut undo, &mut redo).unwrap();
         assert_eq!(touched.as_deref(), Some("B2"));
@@ -1442,10 +1387,10 @@ mod tests {
         step(&mut b.engine, &mut b.undo, &mut b.redo).unwrap();
         assert_eq!(board.redo.len(), 1);
         board.engine.set("A1", "x", Actor::Human).unwrap();
-        board.record_edits([("A1".to_string(), String::new())]);
+        board.record_edits(vec![board.engine.was("A1")]);
         assert!(board.redo.is_empty());
         for i in 0..150 {
-            board.record_edits([(format!("A{}", i + 1), String::new())]);
+            board.record_edits(vec![board.engine.was(&format!("A{}", i + 1))]);
         }
         assert_eq!(board.undo.len(), 100);
     }
@@ -1463,11 +1408,7 @@ mod tests {
             .engine
             .paste_values("A1", &block, Actor::Human)
             .unwrap();
-        board.record(changed.into_iter().map(|(name, content)| Undo::Edit {
-            name,
-            content,
-            literal: true,
-        }));
+        board.record_edits(changed);
         assert_eq!(board.undo.len(), 1, "the paste is one step");
         let b = &mut board;
         step(&mut b.engine, &mut b.undo, &mut b.redo).unwrap();

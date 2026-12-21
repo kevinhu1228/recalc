@@ -822,10 +822,7 @@ pub(crate) async fn add_question_column(
         entries.push((name.clone(), prompt));
         answers.push(name);
     }
-    let previous: Vec<(String, String)> = entries
-        .iter()
-        .map(|(n, _)| (n.clone(), board.content_of(n)))
-        .collect();
+    let previous = entries.iter().map(|(n, _)| board.engine.was(n)).collect();
     board
         .engine
         .set_many(entries, Actor::Human)

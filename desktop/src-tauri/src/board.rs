@@ -2,7 +2,7 @@
 //! the snapshots the webview draws. Mutations are engine calls (`commands`).
 
 use crate::pty;
-use recalc::engine::{AnswerState, Axis, Engine, Removed};
+use recalc::engine::{AnswerState, Axis, Engine, Removed, Was};
 use recalc::model::{Actor, Cell, CellKind};
 use recalc::store::Watch;
 use serde_json::{json, Value};
@@ -78,13 +78,8 @@ const UNDO_CAP: usize = 100;
 /// Applying one pushes its inverse onto the other stack.
 #[derive(Clone, Debug)]
 pub enum Undo {
-    /// Write `content` to the cell. `literal` keeps a value that reads like
-    /// a source (`= 1+1` pasted as values) as text.
-    Edit {
-        name: String,
-        content: String,
-        literal: bool,
-    },
+    /// Put one edit's cells back as they were, answers and marks included.
+    Edit(Vec<Was>),
     /// Insert `n` rows or columns at `at` on `sheet` (None: the first) and
     /// restore `removed`: the inverse of a delete.
     Insert {
@@ -122,7 +117,7 @@ impl Undo {
     /// Whether applying this moves cells to new addresses.
     pub fn is_structural(&self) -> bool {
         match self {
-            Undo::Edit { .. } | Undo::Answer { .. } => false,
+            Undo::Edit(_) | Undo::Answer { .. } => false,
             Undo::Group(steps) => steps.iter().any(Undo::is_structural),
             _ => true,
         }
@@ -165,13 +160,11 @@ impl Board {
         Ok(())
     }
 
-    /// Record (cell, previous content) pairs as one ⌘Z entry.
-    pub fn record_edits(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
-        self.record(entries.into_iter().map(|(name, content)| Undo::Edit {
-            name,
-            content,
-            literal: false,
-        }));
+    /// Record an edit's cells, as they were, as one ⌘Z entry.
+    pub fn record_edits(&mut self, cells: Vec<Was>) {
+        if !cells.is_empty() {
+            self.record([Undo::Edit(cells)]);
+        }
     }
 
     /// Push one command's undo steps as one entry, cap the stack, and

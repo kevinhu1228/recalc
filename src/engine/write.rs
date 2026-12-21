@@ -5,22 +5,22 @@ use crate::model::MarkKind;
 
 impl Engine {
     /// Delete cells outright; dependents read them as empty. Returns
-    /// (name, previous content) undo pairs.
-    pub fn delete_many(&mut self, names: &[String], by: Actor) -> Result<Vec<(String, String)>> {
-        let mut removed = Vec::new();
-        for name in names {
-            let Some(prev) = self.content(name) else {
-                continue;
-            };
+    /// them as they were, for `restore`.
+    pub fn delete_many(&mut self, names: &[String], by: Actor) -> Result<Vec<Was>> {
+        let removed: Vec<Was> = names
+            .iter()
+            .filter(|n| self.cells.contains_key(*n))
+            .map(|n| self.was(n))
+            .collect();
+        for Was { name, .. } in &removed {
             self.log_as(&by, format!("deleted {name}"));
             self.store.delete(name)?;
             self.remove(name);
             self.bump_gen(name);
-            removed.push((name.clone(), prev));
         }
         let dependents: Vec<String> = removed
             .iter()
-            .flat_map(|(n, _)| self.dependents_of(n))
+            .flat_map(|w| self.dependents_of(&w.name))
             .collect();
         self.recompute(dependents)?;
         Ok(removed)
@@ -28,14 +28,14 @@ impl Engine {
 
     /// Paste copied cell contents with the top-left at `at`, shifting A1
     /// references by the move as fill does. `None` entries leave the target
-    /// alone. Returns undo pairs.
+    /// alone. Returns the cells it changed, as they were.
     pub fn paste_sources(
         &mut self,
         at: &str,
         origin: &str,
         block: &[Vec<Option<String>>],
         by: Actor,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<Was>> {
         // Copied from any sheet; unqualified references then mean the
         // destination's sheet, as in Excel.
         let (Some((sheet, c0, r0)), Some((_, oc, or))) = (cell_coord(at), cell_coord(origin))
@@ -63,7 +63,7 @@ impl Engine {
 
     /// Paste plain text as literals: tab-separated if it has tabs, else CSV.
     /// The clipboard form of `import_csv`.
-    pub fn paste_text(&mut self, at: &str, text: &str, by: Actor) -> Result<Vec<(String, String)>> {
+    pub fn paste_text(&mut self, at: &str, text: &str, by: Actor) -> Result<Vec<Was>> {
         let Some((sheet, c0, r0)) = cell_coord(at) else {
             bail!("paste needs an A1 anchor, got {at:?}");
         };
@@ -87,13 +87,13 @@ impl Engine {
     }
 
     /// Paste values only (⇧⌘V): every entry lands as a literal. `None` entries
-    /// and verified targets are skipped. Returns undo pairs.
+    /// and verified targets are skipped. Returns the cells it changed.
     pub fn paste_values(
         &mut self,
         at: &str,
         block: &[Vec<Option<String>>],
         by: Actor,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<Was>> {
         let Some((sheet, c0, r0)) = cell_coord(at) else {
             bail!("paste needs an A1 anchor, got {at:?}");
         };
@@ -111,34 +111,25 @@ impl Engine {
         self.write_literals(entries, by)
     }
 
-    /// Write each (cell, text) as a literal whatever its first character, as
-    /// undo needs. Verified cells are skipped. Returns undo pairs.
-    pub fn set_literals(
-        &mut self,
-        entries: Vec<(String, String)>,
-        by: Actor,
-    ) -> Result<Vec<(String, String)>> {
-        self.write_literals(entries, by)
-    }
-
     /// Write (target, content) pairs routed like `set`, skipping verified
-    /// targets and unchanged cells; one recompute wave. Undo pairs back.
+    /// targets and unchanged cells; one recompute wave. Returns the cells it
+    /// changed, as they were.
     pub(super) fn write_block(
         &mut self,
         entries: Vec<(String, String)>,
         by: Actor,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<Was>> {
         let mut changed = Vec::new();
         let mut next = Vec::new();
-        for (target, content) in entries {
-            let prev = self.content(&target).unwrap_or_default();
-            if prev == content || self.cells.get(&target).is_some_and(Cell::verified) {
+        let was: Vec<Was> = entries.iter().map(|(n, _)| self.was(n)).collect();
+        for ((target, content), was) in entries.into_iter().zip(was) {
+            if was.content() == content || self.cells.get(&target).is_some_and(Cell::verified) {
                 continue;
             }
             let own = self.own_answer(&target, &content, &by);
             if self.write(&target, &content, by.clone(), None).is_ok() {
                 next.extend(self.after_write(&target, own));
-                changed.push((target, prev));
+                changed.push(was);
             }
         }
         self.recompute(next)?;
@@ -151,22 +142,22 @@ impl Engine {
         &mut self,
         entries: Vec<(String, String)>,
         by: Actor,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<Was>> {
         let mut changed = Vec::new();
-        for (target, field) in entries {
-            let prev = self.content(&target).unwrap_or_default();
+        let was: Vec<Was> = entries.iter().map(|(n, _)| self.was(n)).collect();
+        for ((target, field), was) in entries.into_iter().zip(was) {
             // A def whose source equals the field must still be flattened.
             let already_literal = self.cells.get(&target).is_none_or(|c| c.source.is_none());
-            if (prev == field && already_literal)
+            if (was.content() == field && already_literal)
                 || self.cells.get(&target).is_some_and(Cell::verified)
             {
                 continue;
             }
             self.set_literal(&target, &field, by.clone())?;
             self.bump_gen(&target);
-            changed.push((target, prev));
+            changed.push(was);
         }
-        self.recompute(changed.iter().map(|(n, _)| n.clone()).collect())?;
+        self.recompute(changed.iter().map(|w| w.name.clone()).collect())?;
         Ok(changed)
     }
 

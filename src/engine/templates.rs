@@ -152,8 +152,8 @@ impl Engine {
     }
 
     /// Import CSV with its top-left field at `at`, every field as a literal.
-    /// Returns undo pairs.
-    pub fn import_csv(&mut self, text: &str, at: &str, by: Actor) -> Result<Vec<(String, String)>> {
+    /// Returns the cells it changed, as they were.
+    pub fn import_csv(&mut self, text: &str, at: &str, by: Actor) -> Result<Vec<Was>> {
         let Some((sheet, c0, r0)) = cell_coord(at) else {
             bail!("import needs an A1 anchor cell, got {at:?}");
         };

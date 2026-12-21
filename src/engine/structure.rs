@@ -80,13 +80,7 @@ impl Engine {
     /// Fill a rectangle down or right (⌘D / ⌘R) from each lane's first cell,
     /// shifting A1 refs. A single-row (or -column) selection fills from the cell
     /// above (or left). Returns undo pairs.
-    pub fn fill(
-        &mut self,
-        from: &str,
-        to: &str,
-        dir: Fill,
-        by: Actor,
-    ) -> Result<Vec<(String, String)>> {
+    pub fn fill(&mut self, from: &str, to: &str, dir: Fill, by: Actor) -> Result<Vec<Was>> {
         let (Some((sheet, c1, r1)), Some((to_sheet, c2, r2))) = (cell_coord(from), cell_coord(to))
         else {
             bail!("fill needs an A1 range");
@@ -113,6 +107,11 @@ impl Engine {
         };
 
         let mut changed = Vec::new();
+        let mut was: HashMap<String, Was> = (lanes.0..=lanes.1)
+            .flat_map(|lane| (first..=along.1).map(move |i| (lane, i)))
+            .map(|(lane, i)| name_at(lane, i))
+            .map(|n| (n.clone(), self.was(&n)))
+            .collect();
         for lane in lanes.0..=lanes.1 {
             let source = name_at(lane, src_i);
             let Some(content) = self.content(&source) else {
@@ -139,7 +138,7 @@ impl Engine {
                 // A per-cell failure (a cycle) leaves that cell erroring and fills the
                 // rest; cells already set must still reach undo.
                 if self.set(&target, &shifted, by.clone()).is_ok() {
-                    changed.push((target, prev));
+                    changed.extend(was.remove(&target));
                 }
             }
         }

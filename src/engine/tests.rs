@@ -2295,7 +2295,7 @@ async fn fill_survives_a_cycle_in_one_target() {
     assert!(matches!(e.cells["B2"].state, CellState::Error(_)));
     assert_eq!(e.cells["B3"].source.as_deref(), Some("= {D3}"));
     assert_eq!(changed.len(), 1);
-    assert_eq!(changed[0].0, "B3");
+    assert_eq!(changed[0].name, "B3");
 }
 
 #[tokio::test]
@@ -2314,8 +2314,7 @@ async fn fill_down_shifts_and_computes() {
     );
     assert_eq!(value(&e, "B2"), "4");
     assert_eq!(value(&e, "B3"), "6");
-    // The returned pairs are undo material: (target, previous content).
-    assert_eq!(changed[0], ("B2".to_string(), String::new()));
+    assert_eq!((changed[0].name.as_str(), changed[0].content()), ("B2", ""));
 }
 
 /// `=B2*C2`, typed as in Excel, follows a fill, a paste, and rows coming and
@@ -3510,7 +3509,7 @@ async fn verified_cell_turns_agent_writes_into_suggestions() {
     e.set("B1", "= 1 + 1", Actor::Human).unwrap();
     let changed = e.fill("B1", "B3", Fill::Down, Actor::Human).unwrap();
     assert_eq!(
-        changed.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        changed.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),
         ["B3"]
     );
     assert_eq!(value(&e, "B2"), "no");
@@ -3652,7 +3651,12 @@ fn delete_removes_cells_and_recomputes_dependents() {
     let removed = e
         .delete_many(&["a".to_string(), "ghost".to_string()], Actor::Human)
         .unwrap();
-    assert_eq!(removed, [("a".to_string(), "1".to_string())]);
+    assert_eq!(
+        removed.len(),
+        1,
+        "a cell that isn't there is nothing to undo"
+    );
+    assert_eq!((removed[0].name.as_str(), removed[0].content()), ("a", "1"));
     assert!(e.cell("a").is_none());
     assert!(!d.path().join(".recalc/cells/a").exists());
     assert_eq!(
@@ -5378,4 +5382,130 @@ async fn a_held_board_runs_nothing_until_allowed() {
     e.trigger("C1", Actor::Human).unwrap();
     e.drain().await.unwrap();
     assert_eq!(value(&e, "C1"), "hi");
+}
+
+/// Undo brings an agent's answer back with everything on it, whatever the edit
+/// was, and says it's current only while its inputs are what they were.
+#[tokio::test]
+async fn undo_brings_an_answer_back_whole() {
+    let (_d, mut e) = engine_with_agents("[agents]\nmine = \"echo answer; echo x >> runs.txt\"\n");
+    let runs = |e: &Engine| {
+        std::fs::read_to_string(e.dir().join("runs.txt")).map_or(0, |s| s.lines().count())
+    };
+    e.set("A1", "lease.pdf", Actor::Human).unwrap();
+    e.set("B1", "@mine('read {A1}')", Actor::Human).unwrap();
+    e.set("C1", "= {B1} & '!'", Actor::Human).unwrap();
+    e.trigger("B1", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    let flag = crate::model::Mark {
+        kind: crate::model::MarkKind::Flagged,
+        note: Some("check the date".into()),
+        by: Actor::Human,
+        at: 1,
+    };
+    e.set_mark("B1", Some(flag.clone())).unwrap();
+    let whole = |e: &Engine, how: &str| {
+        let c = &e.cells["B1"];
+        assert_eq!(c.value, "answer", "{how}");
+        assert_eq!(c.state, CellState::Ok, "{how}");
+        assert_eq!(c.mark, Some(flag.clone()), "{how}");
+        assert_eq!(c.source.as_deref(), Some("@mine('read {A1}')"), "{how}");
+        assert_eq!(value(e, "C1"), "answer!", "{how}");
+        // On disk too, for the next open.
+        let disk = e.store.get("B1").unwrap().unwrap();
+        assert_eq!((disk.value, disk.state), (c.value.clone(), c.state.clone()));
+    };
+    whole(&e, "to begin with");
+    let block = [vec![Some("x".to_string()), Some("y".to_string())]];
+
+    // With its input, in one edit; then by itself in each way there is.
+    type Edit<'a> = (&'a str, Box<dyn Fn(&mut Engine) -> Vec<Was> + 'a>);
+    let edits: Vec<Edit> = vec![
+        (
+            "delete both",
+            Box::new(|e| {
+                e.delete_many(&["A1".into(), "B1".into()], Actor::Human)
+                    .unwrap()
+            }),
+        ),
+        (
+            "paste values over both",
+            Box::new(|e| e.paste_values("A1", &block, Actor::Human).unwrap()),
+        ),
+        (
+            "paste cells over both",
+            Box::new(|e| e.paste_sources("A1", "A1", &block, Actor::Human).unwrap()),
+        ),
+        (
+            "type over it",
+            Box::new(|e| {
+                let was = vec![e.was("B1")];
+                e.set("B1", "typed", Actor::Human).unwrap();
+                was
+            }),
+        ),
+        (
+            "change its question",
+            Box::new(|e| {
+                let was = vec![e.was("B1")];
+                e.set("B1", "@mine('something else')", Actor::Human)
+                    .unwrap();
+                was
+            }),
+        ),
+        (
+            "fill over it",
+            Box::new(|e| e.fill("A1", "B1", Fill::Right, Actor::Human).unwrap()),
+        ),
+    ];
+    for (how, edit) in &edits {
+        let was = edit(&mut e);
+        let after = e.content("B1");
+        assert_ne!(after.as_deref(), Some("@mine('read {A1}')"), "{how}");
+        let redo = e.restore(&was, Actor::Human).unwrap();
+        whole(&e, how);
+        let undo = e.restore(&redo, Actor::Human).unwrap();
+        assert_eq!(e.content("B1"), after, "redo: {how}");
+        e.restore(&undo, Actor::Human).unwrap();
+        whole(&e, how);
+    }
+    e.drain().await.unwrap();
+    assert_eq!(runs(&e), 1, "nothing ran again");
+
+    // Its input moved on meanwhile: the answer is back, and out of date.
+    let was = e.delete_many(&["B1".into()], Actor::Human).unwrap();
+    e.set("A1", "other.pdf", Actor::Cli).unwrap();
+    e.restore(&was, Actor::Human).unwrap();
+    assert_eq!(value(&e, "B1"), "answer");
+    assert_eq!(e.cells["B1"].state, CellState::Stale);
+
+    // Deleted while it ran: that run is gone, so it waits to be run.
+    e.trigger("B1", Actor::Human).unwrap();
+    let was = e.delete_many(&["B1".into()], Actor::Human).unwrap();
+    e.restore(&was, Actor::Human).unwrap();
+    assert_eq!(e.cells["B1"].state, CellState::Stale);
+    e.drain().await.unwrap();
+    assert_eq!(e.cells["B1"].state, CellState::Stale);
+}
+
+/// A sign-off belongs to the answer that was signed.
+#[tokio::test]
+async fn undo_does_not_carry_a_sign_off_to_another_answer() {
+    let (_d, mut e) = engine();
+    e.set("A1", "old", Actor::Human).unwrap();
+    let was = vec![e.was("A1")];
+    e.set("A1", "new", Actor::Human).unwrap();
+    let verified = crate::model::Mark {
+        kind: crate::model::MarkKind::Verified,
+        note: None,
+        by: Actor::Human,
+        at: 1,
+    };
+    e.set_mark("A1", Some(verified)).unwrap();
+    let redo = e.restore(&was, Actor::Human).unwrap();
+    assert_eq!(value(&e, "A1"), "old");
+    assert!(!e.cells["A1"].verified());
+    e.restore(&redo, Actor::Human).unwrap();
+    assert_eq!(value(&e, "A1"), "new");
+    assert!(e.cells["A1"].verified(), "redo brings its sign-off back");
 }
