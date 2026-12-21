@@ -136,7 +136,7 @@ The output can be:
 
 Rows and columns insert, delete, and sort like any spreadsheet's. References follow their cells, so a `sum` over a block still covers the block after a sort. A reference to a deleted cell becomes `#REF!` instead of reading whatever moved into its place.
 
-- **Undo** (⌘Z) takes back a delete, an insert, or a sort, and a whole paste or fill in one step.
+- **Undo** (⌘Z) takes back a delete, an insert, or a sort, and a whole paste or fill in one step. An agent's answer comes back with its flag, sign-off and passage, without running again. If what it read has changed since, it comes back marked out of date.
 - **Fill** with Fill Down (⌘D) and Fill Right (⌘R).
 - **Paste Values** (⇧⌘V) pastes plain values.
 - **Formats:** cells take bold, italic, alignment, a fill color, and a number format (currency, percent, date, and so on). A number format changes how a value is shown, never what the file holds.

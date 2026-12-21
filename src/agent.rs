@@ -1609,7 +1609,12 @@ mod tests {
 
     #[test]
     fn recorded_claude_output_parses() {
-        for v in ["claude-2.1.280", "claude-2.1.314", "claude-2.1.319"] {
+        for v in [
+            "claude-2.1.280",
+            "claude-2.1.314",
+            "claude-2.1.319",
+            "claude-2.1.354",
+        ] {
             let ok = parse_output(&fixture(&format!("{v}/ok.json"))).unwrap();
             assert_eq!(ok.text, "pong", "{v}");
             assert!(ok.session_id.is_some());
@@ -1633,7 +1638,12 @@ mod tests {
 
     #[test]
     fn recorded_codex_output_parses() {
-        for v in ["codex-0.154.0", "codex-0.163.0", "codex-0.166.0"] {
+        for v in [
+            "codex-0.154.0",
+            "codex-0.163.0",
+            "codex-0.166.0",
+            "codex-0.177.4",
+        ] {
             let ok = parse_output(&fixture(&format!("{v}/ok.jsonl"))).unwrap();
             assert_eq!(ok.text, "pong", "{v}");
             assert!(ok.session_id.is_some());
