@@ -19,6 +19,8 @@ async function check(name, f) {
   } catch (e) {
     failed++;
     console.log(`FAIL ${name}\n     ${String(e.stack ?? e).split("\n").slice(0, 30).join("\n     ")}`);
+    const boxes = await app.page.evaluate(() => ["main", "#grid", "#inspector", "#inspector-title", "#inspector-body", "#inspector-body button", "#statusbar", ".sheet-tabs", "#side"].map((q) => { const e = document.querySelector(q); const r = e?.getBoundingClientRect(); return `${q}: ${r ? [r.x, r.y, r.width, r.height].map(Math.round).join(" ") + " overflow " + getComputedStyle(e).overflowY + " scroll " + e.scrollTop + "/" + e.scrollHeight : "none"}`; }).concat(`window ${innerWidth}x${innerHeight} font ${getComputedStyle(document.body).fontFamily}`)).catch((x) => [String(x)]);
+    console.log("     boxes: " + boxes.join("\n     boxes: "));
   }
 }
 
