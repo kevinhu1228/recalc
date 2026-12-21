@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Why nothing runs on a board from somewhere else (see `trust`).
+pub const HELD: &str = "This board hasn't been allowed to run anything on this computer yet.";
+
 impl Engine {
     /// Mark runs over whose process has gone; otherwise the cell refuses every
     /// trigger as already running.
@@ -9,7 +12,7 @@ impl Engine {
     /// Active engine only: a passive engine's snapshot trails, so a run that just
     /// ended looks orphaned there.
     pub(super) fn reset_orphaned_runs(&mut self) -> Result<()> {
-        if !self.active {
+        if !self.active || self.held {
             return Ok(());
         }
         let orphans: Vec<String> = self
@@ -410,6 +413,9 @@ impl Engine {
     /// Run a `!` action or `@` agent cell, or force-refresh a `$` cell; the only
     /// way `!`/`@` cells run. A human trigger also confirms a quarantined `$` cell.
     pub fn trigger(&mut self, name: &str, by: Actor) -> Result<()> {
+        if self.held {
+            bail!(HELD);
+        }
         // While the queue is held, a person running a queued agent cell takes it
         // out of line and runs it now.
         let held = self.agents_paused_until.is_some() || self.over_budget();
@@ -547,6 +553,9 @@ impl Engine {
     /// are skipped; cells the danger scan flags are returned for confirmation.
     pub fn trigger_many(&mut self, names: &[String], by: Actor, all: bool) -> RunSelection {
         let mut out = RunSelection::default();
+        if self.held {
+            return out;
+        }
         self.in_bulk = true;
         let order = self.in_dependency_order(names);
         for name in &order {
@@ -655,6 +664,16 @@ impl Engine {
 
     /// Resolve and launch a `$`/`!`/`@` cell's command as a background task.
     pub(super) fn spawn_run(&mut self, name: &str) -> Result<()> {
+        // Every run starts here, so this is what keeps a held board still.
+        if self.held {
+            let cell = self.cells.get_mut(name).expect("looked up by the caller");
+            if cell.state != CellState::Stale {
+                cell.state = CellState::Stale;
+                self.store.set_state(cell)?;
+                self.touched.insert(name.to_string());
+            }
+            return Ok(());
+        }
         if self.hand_off_runs
             && !self.active
             && self.cells[name].kind == CellKind::AgentCall

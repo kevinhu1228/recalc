@@ -87,6 +87,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         boards::export_board,
         boards::save_copy,
         boards::open_board,
+        boards::allow_board,
         boards::recent_boards,
         boards::import_csv,
         boards::import_files,
@@ -549,6 +550,7 @@ async fn run_selection(
     check: Option<bool>,
 ) -> Result<Value, String> {
     let mut board = state.lock();
+    board.may_run()?;
     let out = if check.unwrap_or(false) {
         board.engine.check_many(&names, Actor::Human)
     } else {

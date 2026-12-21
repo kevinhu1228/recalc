@@ -360,6 +360,7 @@ To change what agents are told on one board, write `.recalc/prompts/instructions
 
 - **An agent can write an `!` action but can't run it first.** It waits for a person to run it once.
 - **Command cells are scanned.** recalc quarantines a `$` cell if it spots destructive words in it (`danger_tokens` adds to the list). This guards against an agent's mistake; it isn't a security boundary.
+- **A board from somewhere else asks first.** Open a board or template that wasn't made on your computer and nothing on it runs: no commands, timers or file watches, no agents, no sessions. recalc shows you what it would run, including programs its settings name, and you choose Let It Run or Just Look. While it's only being looked at, the status bar says "Commands are off"; click that, or press Run, to be asked again. recalc remembers the boards you allow, by folder, so one you move in Finder or download again asks once more. This is the window's question: `recalc check`, `recalc mcp` and the other terminal commands work on whatever board you run them in.
 
 ## Examples and templates
 

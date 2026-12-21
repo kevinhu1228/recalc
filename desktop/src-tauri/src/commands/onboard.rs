@@ -16,7 +16,16 @@ use crate::board::Shared;
 /// (`null` when its CLI couldn't say).
 #[tauri::command]
 pub(crate) async fn agent_status(state: State<'_, Shared>) -> Result<Vec<Value>, String> {
-    let paths = state.lock().engine.config().paths.clone();
+    let paths = {
+        let board = state.lock();
+        // Asking a CLI whether it's signed in runs it, and a held board's
+        // settings don't get to say which.
+        if board.engine.held() {
+            Default::default()
+        } else {
+            board.engine.config().paths.clone()
+        }
+    };
     let mut out = Vec::new();
     for (name, product, install, status) in [
         (

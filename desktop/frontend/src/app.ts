@@ -7,6 +7,7 @@ import * as changes from "./changes.js";
 import * as chrome from "./chrome.js";
 import * as editor from "./editor.js";
 import * as grid from "./grid.js";
+import * as held from "./held.js";
 import * as inspector from "./inspector.js";
 import * as onboard from "./onboard.js";
 import * as side from "./side.js";
@@ -90,6 +91,11 @@ async function run(p: Promise<unknown>) {
 }
 
 function oops(e: unknown) {
+  // A session, the Driver, a cell's own Run: ask instead of refusing.
+  if (board.held && held.isHeldError(e)) {
+    void held.askToRun();
+    return;
+  }
   flash = String(e);
   flashIsError = true;
   inspector.renderInspector();
@@ -243,6 +249,10 @@ function fillSelection(dir: "down" | "right") {
 }
 
 function runWithConfirm(cell: Cell) {
+  if (board.held) {
+    void held.askToRun().then((may) => may && runWithConfirm(cell));
+    return;
+  }
   void api.needsConfirm(cell.name).then((needs) => {
     if (needs) {
       inspector.renderInspector();
@@ -356,6 +366,7 @@ const CONFIRM_USD = 2;
 
 async function runNames(names: string[], opts: { confirmed?: boolean; again?: boolean; check?: boolean } = {}) {
   const { confirmed = false, check = false } = opts;
+  if (!(await held.askToRun())) return;
   const key = names.join(",");
   // Cancelling keeps that, but a check or Run Again called off doesn't arm it.
   const primed = key === upToDateKey;
@@ -1760,6 +1771,7 @@ void api.listen<Snapshot>("board", (e) => {
     side.driverBoardChanged();
     board.apply(e.payload);
     void loadLayout();
+    held.askOnOpen();
     return;
   }
   const before = new Map(e.payload.cells.map((c) => [c.name, board.all.get(c.name)?.state]));
@@ -1800,9 +1812,11 @@ void api.listen<string>("show-cell", (e) => {
 void api.listen<string>("menu", (e) => actions.runAction(e.payload));
 // A file Finder handed the app that didn't open.
 void api.listen<string>("notice", (e) => chrome.notice("Couldn't open the board", e.payload));
+held.initHeld();
 void api.getBoard().then((snap) => {
   board.apply(snap);
   void loadLayout();
+  held.askOnOpen();
 });
 onboard.initUpdates();
 void api.launchNotices().then((notes) => {

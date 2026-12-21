@@ -130,8 +130,19 @@ impl Undo {
 }
 
 impl Board {
+    /// Open the board in `dir`. One from somewhere else opens held: it shows,
+    /// and runs nothing until the person allows it (`recalc::trust`).
     pub fn open(dir: &Path) -> Result<Board, String> {
-        let mut engine = Engine::open(dir).map_err(|e| e.to_string())?;
+        let own = !dir.join(".recalc").exists() || recalc::trust::known(dir);
+        let mut engine = if own {
+            Engine::open(dir)
+        } else {
+            Engine::open_held(dir)
+        }
+        .map_err(|e| e.to_string())?;
+        if engine.held() && nothing_to_run(&engine) {
+            engine.allow().map_err(|e| e.to_string())?;
+        }
         sweep_stale_status(&mut engine);
         let watch = engine.watch().map_err(|e| e.to_string())?;
         Ok(Board {
@@ -143,6 +154,15 @@ impl Board {
             fresh: false,
             recovered: false,
         })
+    }
+
+    /// Refuse, with the reason, while the board waits to be allowed. For what
+    /// starts outside the engine: sessions, the Driver, terminals.
+    pub fn may_run(&self) -> Result<(), String> {
+        if self.engine.held() {
+            return Err(recalc::engine::HELD.into());
+        }
+        Ok(())
     }
 
     /// Record (cell, previous content) pairs as one ⌘Z entry.
@@ -244,6 +264,44 @@ fn cell_json(board: &Board, sessions: &HashMap<String, pty::SessionStatus>, cell
     obj
 }
 
+/// Whether a board has no cell that runs anything and changes no program, so
+/// there's nothing to ask about.
+pub fn nothing_to_run(engine: &Engine) -> bool {
+    engine.own_programs().is_empty()
+        && !engine.all_cells().any(|c| {
+            matches!(
+                c.kind,
+                CellKind::Command | CellKind::Action | CellKind::AgentCall
+            )
+        })
+}
+
+/// What a held board would run, for the question the window asks; null when
+/// the board isn't held.
+fn held_json(engine: &Engine) -> Value {
+    if !engine.held() {
+        return Value::Null;
+    }
+    let of = |kind: CellKind| {
+        let mut cells: Vec<(&str, &str)> = engine
+            .all_cells()
+            .filter(|c| c.kind == kind)
+            .map(|c| (c.name.as_str(), c.source.as_deref().unwrap_or_default()))
+            .collect();
+        cells.sort_by_key(|(name, _)| recalc::model::a1_coord(name).map(|(c, r)| (r, c)));
+        cells
+            .into_iter()
+            .map(|(name, source)| json!({"name": name, "source": source}))
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "commands": of(CellKind::Command),
+        "actions": of(CellKind::Action),
+        "agents": engine.all_cells().filter(|c| c.kind == CellKind::AgentCall).count(),
+        "programs": engine.own_programs(),
+    })
+}
+
 fn envelope(board: &Board, full: bool, cells: Vec<Value>, removed: Vec<String>) -> Value {
     let (running, queued) = board.engine.agent_load();
     let (driver_cost, driver_tokens) = board.engine.driver_usage();
@@ -254,6 +312,7 @@ fn envelope(board: &Board, full: bool, cells: Vec<Value>, removed: Vec<String>) 
         "cells": cells,
         "removed": removed,
         "refresh": board.engine.last_refresh(),
+        "held": held_json(&board.engine),
         "activity": board.engine.activity().rev().take(50).collect::<Vec<_>>(),
         "agents": {
             "running": running,
@@ -388,6 +447,33 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 const IDENTIFIER: &str = "dev.recalc.desktop";
+
+/// Where the boards that may run are recorded. A debug build keeps no record,
+/// so development and tests neither ask nor touch the person's, unless a test
+/// names a file of its own.
+pub fn trust_file() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        return std::env::var_os("RECALC_TRUST_FILE").map(PathBuf::from);
+    }
+    Some(config_dir()?.join("boards.json"))
+}
+
+/// The boards in use before recalc kept a record: the recent ones, and those
+/// in the boards folder. Nobody new has any.
+fn boards_so_far() -> Vec<PathBuf> {
+    let recents = load_recents();
+    if recents.is_empty() {
+        return Vec::new();
+    }
+    let home = crate::commands::boards_home();
+    let near = std::fs::read_dir(home).into_iter().flatten().flatten();
+    recents
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(near.map(|e| e.path()))
+        .filter(|d| d.join(".recalc").is_dir())
+        .collect()
+}
 
 pub fn load_recents() -> Vec<String> {
     recents_path()
@@ -612,6 +698,7 @@ pub fn run(dir: PathBuf, fresh: bool) {
     // Launched from the Dock, PATH is launchd's; take the login shell's first.
     recalc::shell_env::adopt_login_shell_path();
     recalc::shell_env::put_own_dir_on_path();
+    recalc::trust::seed(boards_so_far);
     // Opening a board can spawn runs, which need the runtime.
     let board = tauri::async_runtime::block_on(async { Board::open(&dir) });
     let mut board = match board {

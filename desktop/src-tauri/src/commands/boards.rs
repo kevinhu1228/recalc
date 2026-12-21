@@ -163,8 +163,12 @@ fn move_board_to(
         detach_all(&mut board, ptys);
         board.engine.shutdown();
     }
+    let own = recalc::trust::known(from);
     let moved = std::fs::rename(from, to);
     let at = if moved.is_ok() { to } else { from };
+    if own {
+        recalc::trust::add(at);
+    }
     let next = Board::open(at)?;
     switch_to(app, state, ptys, next, at);
     moved.map_err(|e| {
@@ -313,9 +317,19 @@ pub(crate) fn open_path(
         .map_or("board".into(), |s| s.to_string_lossy().into_owned());
     let into = fresh_folder(&boards_home(), &stem)?;
     let mut next = Board::open(&into)?;
+    // The folder is new, but what goes in it came with the file.
+    let own = recalc::trust::known(path);
+    if !own {
+        recalc::trust::forget(&into);
+        next.engine.hold();
+    }
     next.engine
         .apply_template(&text, Actor::Human)
         .map_err(|e| e.to_string())?;
+    if !own && board::nothing_to_run(&next.engine) {
+        recalc::trust::add(&into);
+        next.engine.allow().map_err(|e| e.to_string())?;
+    }
     switch_to(app, state, ptys, next, &into);
     Ok(Some(into))
 }
@@ -383,6 +397,9 @@ pub(crate) async fn save_copy(
         return Err(occupied(&into));
     }
     recalc::bundle::copy_board(&dir, &into).map_err(|e| format!("{e:#}"))?;
+    if recalc::trust::known(&dir) {
+        recalc::trust::add(&into);
+    }
     let next = Board::open(&into)?;
     switch_to(&app, &state, &ptys, next, &into);
     let copy = into.file_name().map_or_else(
@@ -443,6 +460,19 @@ pub(crate) async fn open_board(
     };
     let next = Board::open(&dir)?;
     switch_to(&app, &state, &ptys, next, &dir);
+    Ok(())
+}
+
+/// Let the open board run what's on it, now and from here on.
+#[tauri::command]
+pub(crate) async fn allow_board(app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    let mut board = state.lock();
+    recalc::trust::add(board.engine.dir());
+    board.engine.allow().map_err(|e| e.to_string())?;
+    board
+        .engine
+        .note_activity("you let this board run on this computer");
+    board::emit_status(&app, &mut board);
     Ok(())
 }
 
@@ -849,8 +879,15 @@ pub(crate) async fn save_board_as(app: AppHandle, state: State<'_, Shared>) -> R
         return Ok(());
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    let text = state.lock().engine.save_template(None);
-    std::fs::write(&path, text).map_err(|e| e.to_string())
+    let (text, own) = {
+        let board = state.lock();
+        (board.engine.save_template(None), !board.engine.held())
+    };
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    if own {
+        recalc::trust::add(&path);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

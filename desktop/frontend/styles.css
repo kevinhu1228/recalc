@@ -1951,6 +1951,19 @@ svg.spark polyline {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#status-held {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--flagged);
+  cursor: pointer;
+}
+#status-held:hover {
+  text-decoration: underline;
+}
+#status-held[hidden] {
+  display: none;
+}
 #status-stop {
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -2199,6 +2212,32 @@ kbd,
   color: var(--text-2);
   font-size: 13px;
   line-height: 1.5;
+}
+/* What a board from somewhere else would run. */
+.held-list {
+  max-height: 180px;
+  margin: 0 14px 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  user-select: text;
+}
+.held-list > div {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.held-list > div + div {
+  border-top: 1px solid var(--border);
+}
+.held-list .where {
+  color: var(--text-3);
+}
+.held-list code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
 }
 .modal-acts {
   padding: 0 14px 14px;

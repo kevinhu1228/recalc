@@ -399,8 +399,10 @@ fn looks_like_prompt(line: &str) -> bool {
 /// cell name). Output streams as `pty-data` events; termination as `pty-exit`.
 /// Reopening an id replaces the previous session.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // a Tauri command takes its arguments flat
 pub fn pty_open(
     app: AppHandle,
+    state: State<'_, crate::board::Shared>,
     ptys: State<'_, Ptys>,
     id: String,
     command: String,
@@ -408,6 +410,7 @@ pub fn pty_open(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    state.lock().may_run()?;
     ptys.spawn(app, id, &command, &cwd, term_size(cols, rows), Mode::Plain)
 }
 

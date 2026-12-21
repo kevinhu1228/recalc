@@ -6,6 +6,9 @@ impl Engine {
     /// Re-run `$` cells whose watch glob or `{file:}`/`{glob:}` ref matched a
     /// file change, or whose `# every:` period elapsed. The usual gates apply.
     pub(super) fn pump_watched(&mut self) -> Result<bool> {
+        if self.held {
+            return Ok(false);
+        }
         if self.watch_dirty {
             self.watch_dirty = false;
             self.rebuild_watches();

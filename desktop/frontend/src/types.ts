@@ -210,6 +210,17 @@ export interface Snapshot {
   agents: AgentLoad;
   /** The last refresh since the board opened, by full cell name. */
   refresh?: Refresh | null;
+  /** What a board from somewhere else would run, while it waits to be allowed. */
+  held?: Held | null;
+}
+
+/** See `held_json` in board.rs. */
+export interface Held {
+  commands: Array<{ name: string; source: string }>;
+  actions: Array<{ name: string; source: string }>;
+  agents: number;
+  /** Lines of the board's own settings that name programs or variables. */
+  programs: string[];
 }
 
 export interface Refresh {

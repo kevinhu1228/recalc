@@ -112,8 +112,9 @@ export function useEfficientModels(dir) {
 }
 
 /** The app on `dir`, and a page on it. */
-export async function open(dir, { width = 1440, height = 900, dark = false, unset = [], env: extra = {} } = {}) {
-  useEfficientModels(dir);
+export async function open(dir, { width = 1440, height = 900, dark = false, unset = [], env: extra = {}, models = true } = {}) {
+  // `models: false` leaves the board as it is, for tests of whose board it is.
+  if (models) useEfficientModels(dir);
   const port = await freePort();
   // `unset` drops variables to launch as Finder does (no TERM, no locale).
   // New boards go to a folder of the test's own, never ~/Documents.

@@ -5302,3 +5302,80 @@ async fn a_change_waiting_for_review_moves_with_its_row() {
     e.put_back("B3", Actor::Human).unwrap();
     assert_eq!(value(&e, "B3"), "one");
 }
+
+/// A board from somewhere else: its commands, timers, queued agents and own
+/// programs all wait for the person (`trust`).
+#[tokio::test]
+async fn a_held_board_runs_nothing_until_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut e = Engine::open(dir.path()).unwrap();
+        e.set("A1", "1", Actor::Human).unwrap();
+        e.set("B1", "$ touch ran.txt; echo got {A1}", Actor::Human)
+            .unwrap();
+        e.set(
+            "B2",
+            "$ touch ticked.txt; echo t # every: 100",
+            Actor::Human,
+        )
+        .unwrap();
+        e.set("C1", "@mine('go')", Actor::Human).unwrap();
+        e.drain().await.unwrap();
+        // Left queued by a process that has gone: another engine would adopt it.
+        let mut queued = e.cells["C1"].clone();
+        queued.state = CellState::Queued;
+        e.store.set_state(&queued).unwrap();
+        e.shutdown();
+    }
+    std::fs::write(
+        dir.path().join(".recalc/config.toml"),
+        "[agents]\nmine = \"touch agent.txt; echo hi\"\n",
+    )
+    .unwrap();
+    let ran = |f: &str| dir.path().join(f).exists();
+    for f in ["ran.txt", "ticked.txt"] {
+        let _ = std::fs::remove_file(dir.path().join(f));
+    }
+
+    let mut e = Engine::open_held(dir.path()).unwrap();
+    let mut watch = e.watch().unwrap();
+    assert_eq!(e.own_programs(), ["mine = touch agent.txt; echo hi"]);
+    let pump = |e: &mut Engine, watch: &mut crate::store::Watch| {
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            e.pump(watch).unwrap();
+        }
+    };
+    pump(&mut e, &mut watch);
+    // It can be edited, and what reads the edit waits instead of running.
+    e.set("A1", "2", Actor::Human).unwrap();
+    e.set("B3", "$ touch new.txt", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    pump(&mut e, &mut watch);
+    assert!(e.trigger("B1", Actor::Human).is_err());
+    assert!(e.trigger("C1", Actor::Human).is_err());
+    assert!(e
+        .trigger_many(&["B1".into(), "C1".into()], Actor::Human, true)
+        .ran
+        .is_empty());
+    e.drain().await.unwrap();
+    assert_eq!(
+        ["ran.txt", "ticked.txt", "agent.txt", "new.txt"].map(ran),
+        [false; 4]
+    );
+    assert_eq!(e.cells["B1"].state, CellState::Stale);
+    assert_eq!(e.cells["B1"].value, "got 1", "the last answer still shows");
+
+    e.allow().unwrap();
+    e.drain().await.unwrap();
+    pump(&mut e, &mut watch);
+    e.drain().await.unwrap();
+    assert_eq!(value(&e, "B1"), "got 2", "what was waiting ran");
+    assert!(ran("ticked.txt"), "its timer started");
+    assert!(ran("new.txt"));
+    assert!(!ran("agent.txt"), "nobody here asked for the agent run");
+    assert_eq!(e.cells["C1"].state, CellState::Stale);
+    e.trigger("C1", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    assert_eq!(value(&e, "C1"), "hi");
+}

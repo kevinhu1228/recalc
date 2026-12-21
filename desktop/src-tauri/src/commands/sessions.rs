@@ -41,6 +41,7 @@ pub(crate) fn start_session(
     size: portable_pty::PtySize,
     fresh: bool,
 ) -> Result<Option<String>, String> {
+    board.may_run()?;
     if ptys.has_live(name) {
         return Ok(None);
     }
@@ -225,6 +226,7 @@ pub(crate) async fn session_handoff(
     open: bool,
 ) -> Result<String, String> {
     let board = state.lock();
+    board.may_run()?;
     let cmd = handoff_command(&board, &ptys, &name)?;
     if open {
         session::open_in_terminal(&cmd, terminal_app(&board))?;
@@ -300,6 +302,7 @@ pub(crate) async fn driver_open(
     fresh: Option<bool>,
 ) -> Result<(), String> {
     let board = state.lock();
+    board.may_run()?;
     if ptys.has_live(session::DRIVER) {
         return Ok(());
     }
@@ -466,6 +469,7 @@ pub(crate) async fn set_driver(
 #[tauri::command]
 pub(crate) async fn driver_handoff(state: State<'_, Shared>, open: bool) -> Result<String, String> {
     let board = state.lock();
+    board.may_run()?;
     let name = session::name(board.engine.dir(), session::DRIVER);
     if !(session::available() && session::alive(&name)) {
         return Err("the driver is not running in tmux; start it first".into());

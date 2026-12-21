@@ -130,6 +130,8 @@ export const launchNotices = () => invoke<string[]>("launch_notices");
 // boards, undo, import/export
 export const undo = () => invoke<string | null>("undo");
 export const redo = () => invoke<string | null>("redo");
+/** Let the open board run what's on it, now and whenever it's opened here. */
+export const allowBoard = () => invoke<void>("allow_board");
 export const openBoard = (path?: string) => invoke<void>("open_board", { path });
 /** Open a board package, an exported board, or cells saved as text; the board's folder, or null if cancelled. */
 export const openFile = (path?: string) => invoke<string | null>("open_file", { path });

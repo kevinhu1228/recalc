@@ -235,6 +235,7 @@ impl Store {
     /// Open (creating if absent) the `.recalc/` directory under `dir`.
     pub fn open(dir: &Path) -> Result<Store> {
         let root = dir.join(".recalc");
+        let made_here = !root.exists();
         for sub in ["cells", "defs", "meta", "history", "sheets"] {
             fs::create_dir_all(root.join(sub))
                 .with_context(|| format!("creating {}", root.join(sub).display()))?;
@@ -246,6 +247,11 @@ impl Store {
         }
         // A board just unzipped from an export: its outside documents' copies.
         crate::bundle::apply_export(dir)?;
+        // A board made on this computer is the person's own, whether the
+        // window, the command line or an agent made it.
+        if made_here {
+            crate::trust::add(dir);
+        }
         Ok(Store { root })
     }
 
@@ -1167,7 +1173,7 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
     write_atomic(path, contents.trim_end())
 }
 
-fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     let dir = path.parent().expect("store paths always have a parent");
     let file_name = path
         .file_name()

@@ -17,6 +17,9 @@ mod update;
 
 fn main() {
     recalc::crash::install();
+    if let Some(file) = board::trust_file() {
+        recalc::trust::use_file(file);
+    }
     let args = recalc::cli::parse();
     let Some(cmd) = args.cmd else {
         let (dir, fresh) = board::launch_dir();

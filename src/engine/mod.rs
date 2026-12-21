@@ -39,6 +39,7 @@ mod write;
 use graph::{glob_root, walk_matches};
 use refresh::Outcome;
 pub use refresh::{AnswerState, RefreshTally};
+pub use runs::HELD;
 use runs::{source_error, split_annotations, Annotations};
 #[cfg(test)]
 use structure::remap_refs;
@@ -78,6 +79,9 @@ pub struct Engine {
     /// only on explicit trigger, so two processes never both run every command.
     active: bool,
     last_election: std::time::Instant,
+    /// A board from somewhere else that the person hasn't let run yet: shown
+    /// and editable, but nothing on it starts (see `trust`).
+    held: bool,
     /// Shut down: the window has let this board go (it's closing, switching,
     /// or moving the folder), so this engine never runs or takes over again.
     shut: bool,
@@ -238,6 +242,15 @@ struct RunDone {
 
 impl Engine {
     pub fn open(dir: &Path) -> Result<Engine> {
+        Engine::open_as(dir, false)
+    }
+
+    /// Open a board that may not run anything until `allow`.
+    pub fn open_held(dir: &Path) -> Result<Engine> {
+        Engine::open_as(dir, true)
+    }
+
+    fn open_as(dir: &Path, held: bool) -> Result<Engine> {
         let store = Store::open(dir)?;
         let (runs_tx, runs_rx) = mpsc::unbounded_channel();
         let (stream_tx, stream_rx) = mpsc::unbounded_channel();
@@ -264,6 +277,7 @@ impl Engine {
             activity: VecDeque::new(),
             active,
             last_election: std::time::Instant::now(),
+            held,
             shut: false,
             config_stamp,
             config_checked: std::time::Instant::now(),
@@ -302,6 +316,73 @@ impl Engine {
         }
         engine.reset_orphaned_runs()?;
         Ok(engine)
+    }
+
+    /// Whether this board is waiting for the person to let it run.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Hold the board: nothing on it starts until `allow`.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Let the board run: its timers and watches start, and the `$` cells left
+    /// waiting run. Agent runs that were queued when it was put away don't:
+    /// they cost money, and nobody here asked for them.
+    pub fn allow(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.held) {
+            return Ok(());
+        }
+        let queued: Vec<String> = self
+            .cells
+            .values()
+            .filter(|c| c.kind == CellKind::AgentCall && c.state == CellState::Queued)
+            .filter(|c| self.store.run_orphaned(&c.name))
+            .map(|c| c.name.clone())
+            .collect();
+        for name in queued {
+            self.cells.get_mut(&name).expect("just listed").state = CellState::Stale;
+            self.unsettle(&name, Outcome::Stopped);
+            self.store.set_state(&self.cells[&name])?;
+            self.store.clear_running(&name);
+            self.touched.insert(name);
+        }
+        self.reset_orphaned_runs()?;
+        self.watch_dirty = true;
+        self.watches_caught_up = false;
+        self.news = true;
+        if self.active {
+            self.run_stale_commands()?;
+        }
+        Ok(())
+    }
+
+    fn run_stale_commands(&mut self) -> Result<()> {
+        let stale: Vec<String> = self
+            .cells
+            .values()
+            .filter(|c| c.kind == CellKind::Command && c.state == CellState::Stale)
+            .map(|c| c.name.clone())
+            .collect();
+        self.recompute(stale)
+    }
+
+    /// Programs the board's own settings name in place of the usual ones,
+    /// as `config.toml` writes them.
+    pub fn own_programs(&self) -> Vec<String> {
+        let c = &self.config;
+        let mut out = Vec::new();
+        if c.shell != crate::store::Config::default().shell {
+            out.push(format!("shell = {}", c.shell));
+        }
+        for table in [&c.agents, &c.resume, &c.paths, &c.env] {
+            let mut lines: Vec<String> = table.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            lines.sort();
+            out.extend(lines);
+        }
+        out
     }
 
     /// The cell as it stands, for a write that changes one property. A passive
@@ -491,13 +572,7 @@ impl Engine {
                 self.active = true;
                 self.watches_caught_up = false;
                 self.log("took over as active engine".into());
-                let stale: Vec<String> = self
-                    .cells
-                    .values()
-                    .filter(|c| c.kind == CellKind::Command && c.state == CellState::Stale)
-                    .map(|c| c.name.clone())
-                    .collect();
-                self.recompute(stale)?;
+                self.run_stale_commands()?;
             }
         }
         let mut names: Vec<String> = Vec::new();

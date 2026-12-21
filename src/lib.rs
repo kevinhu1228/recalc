@@ -19,3 +19,4 @@ pub mod shell_env;
 pub mod source;
 pub mod store;
 pub mod stream;
+pub mod trust;
