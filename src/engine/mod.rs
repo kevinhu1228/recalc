@@ -81,6 +81,8 @@ pub struct Engine {
     /// only on explicit trigger, so two processes never both run every command.
     active: bool,
     last_election: std::time::Instant,
+    /// The day formulas reading `today()` were last brought up to date.
+    day: i64,
     /// A board from somewhere else that the person hasn't let run yet: shown
     /// and editable, but nothing on it starts (see `trust`).
     held: bool,
@@ -279,6 +281,7 @@ impl Engine {
             activity: VecDeque::new(),
             active,
             last_election: std::time::Instant::now(),
+            day: 0,
             held,
             shut: false,
             config_stamp,
@@ -597,6 +600,7 @@ impl Engine {
             moved = true;
         }
         moved |= self.collect_answers()?;
+        moved |= self.follow_today()?;
         while let Ok(done) = self.runs_rx.try_recv() {
             self.in_flight -= 1;
             self.apply_run(done)?;
@@ -751,12 +755,11 @@ fn parse_deps(
             (interp::deps(cmd), source_error(kind, body))
         }
     };
-    let mut out: Vec<String> = Vec::with_capacity(deps.len());
-    for dep in deps {
-        let dep = qualify(&dep);
-        if !out.contains(&dep) {
-            out.push(dep);
-        }
-    }
+    let mut seen = HashSet::with_capacity(deps.len());
+    let out = deps
+        .iter()
+        .map(|d| qualify(d))
+        .filter(|d| seen.insert(d.clone()))
+        .collect();
     (out, err)
 }

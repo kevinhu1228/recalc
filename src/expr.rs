@@ -1,19 +1,32 @@
 //! The `=` expression language: cell refs, A1 ranges (as function arguments
-//! only), suffixed refs (`{B2.mark}`, see `META`), arithmetic, comparison,
-//! `+` concatenation and the fixed function set in `Func`. Kept deliberately
-//! small; Excel parity is not a goal.
+//! only), suffixed refs (`{B2.mark}`, see `META`), arithmetic, comparison, and
+//! functions.
+//!
+//! There is one dialect. What recalc had first keeps its meaning, since saved
+//! boards rely on it: `==` minds capitals, `count` counts what isn't blank,
+//! two-argument `match` is exact (`Func`). Everything added since is what
+//! Excel does with the same text (`functions`, `=` and `<>`, `^`, `50%`).
 
-use crate::model::{range_cells, ref_name};
+use crate::model::{cell_coord, range_cells, ref_name, A1Ref};
+
+pub mod dates;
+mod functions;
+
+pub use functions::{docs, FuncDoc};
 
 /// Suffixes that read a cell's facts instead of its value: last run's exit
 /// code, stderr, duration (ms), cost (USD), last writer, review mark, and
 /// whether its citation was found.
 pub const META: &[&str] = &["code", "err", "dur", "cost", "model", "by", "mark", "cited"];
 
+/// How `IFERROR(B2, 0)` asks a lookup whether B2 is in error, though it still
+/// shows its last good value. Not something a formula can be written with.
+pub const IN_ERROR: &str = "#error";
+
 /// `B2.mark` as (`B2`, Some(`mark`)); a plain name as (name, None).
 pub fn split_meta(r: &str) -> (&str, Option<&str>) {
     match r.rsplit_once('.') {
-        Some((base, m)) if META.contains(&m) => (base, Some(m)),
+        Some((base, m)) if META.contains(&m) || m == IN_ERROR => (base, Some(m)),
         _ => (r, None),
     }
 }
@@ -25,7 +38,33 @@ pub enum Ast {
     Ref(String),
     Call(Func, Vec<Arg>),
     Neg(Box<Ast>),
+    /// `50%`
+    Percent(Box<Ast>),
     Bin(Op, Box<Ast>, Box<Ast>),
+}
+
+/// The cells of a range, row by row, and how many are in a row, so functions
+/// over tables can tell its columns. A list (`{a, b}`) is one column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Range {
+    pub cells: Vec<String>,
+    pub cols: usize,
+}
+
+impl Range {
+    /// `A1:B3`, with a sheet or anchors as written.
+    fn rect(from: &str, to: &str) -> Option<Range> {
+        let cells = range_cells(from, to)?;
+        let col = |name: &String| cell_coord(name).map(|(_, c, _)| c);
+        let cols = (col(cells.last()?)? - col(cells.first()?)?) as usize + 1;
+        Some(Range { cells, cols })
+    }
+
+    /// The range a named cell's value names (`A2:A20`).
+    fn named(value: &str) -> Option<Range> {
+        let (a, b) = value.split_once(':')?;
+        Range::rect(a.trim(), b.trim())
+    }
 }
 
 /// A function argument: an expression, or a range already expanded to its
@@ -33,10 +72,13 @@ pub enum Ast {
 #[derive(Debug, PartialEq)]
 pub enum Arg {
     Expr(Ast),
-    Range(Vec<String>),
+    Range(Range),
+    /// Left out: `XLOOKUP(a, b, c, , -1)`.
+    Omitted,
 }
 
-/// The complete function set (see the module doc).
+/// The functions recalc had first, and `Xl` for those added since (see the
+/// module doc).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Func {
     // aggregates
@@ -66,6 +108,7 @@ pub enum Func {
     // lookup
     Lookup,
     Match,
+    Xl(&'static functions::Xl),
 }
 
 impl Func {
@@ -73,8 +116,8 @@ impl Func {
     fn from_name(name: &str) -> Option<Func> {
         Some(match name.to_ascii_lowercase().as_str() {
             "sum" => Func::Sum,
-            "avg" => Func::Avg,
-            "count" => Func::Count,
+            "avg" | "average" => Func::Avg,
+            "count" | "counta" => Func::Count,
             "min" => Func::Min,
             "max" => Func::Max,
             "median" => Func::Median,
@@ -87,14 +130,14 @@ impl Func {
             "and" => Func::And,
             "or" => Func::Or,
             "not" => Func::Not,
-            "concat" => Func::Concat,
+            "concat" | "concatenate" => Func::Concat,
             "len" => Func::Len,
             "lower" => Func::Lower,
             "upper" => Func::Upper,
             "trim" => Func::Trim,
             "lookup" => Func::Lookup,
             "match" => Func::Match,
-            _ => return None,
+            name => return functions::find(name).map(Func::Xl),
         })
     }
 
@@ -112,7 +155,7 @@ impl Func {
             Func::CountIf => "countif(range, criterion)",
             Func::CountIfs => "countifs(range, criterion, range, criterion, ...)",
             Func::SumIf => "sumif(range, criterion[, sum_range])",
-            Func::If => "if(cond, then, else)",
+            Func::If => "if(cond, then[, else])",
             Func::And => "and(cond, ...)",
             Func::Or => "or(cond, ...)",
             Func::Not => "not(cond)",
@@ -122,7 +165,8 @@ impl Func {
             Func::Upper => "upper(text)",
             Func::Trim => "trim(text)",
             Func::Lookup => "lookup(key, search_range, result_range)",
-            Func::Match => "match(key, range)",
+            Func::Match => "match(key, range[, type])",
+            Func::Xl(x) => x.sig,
         }
     }
 
@@ -139,12 +183,19 @@ impl Func {
             // Pairs; checked below.
             Func::CountIfs => (&[R, E], 2),
             Func::SumIf => (&[R, E, R], 2),
-            Func::If => (&[E, E, E], 3),
+            Func::If => (&[E, E, E], 2),
             Func::And | Func::Or => (&[E], 1),
             Func::Not | Func::Len | Func::Lower | Func::Upper | Func::Trim => (&[E], 1),
             Func::Concat => (&[E], 1),
             Func::Lookup => (&[E, R, R], 3),
             Func::Match => (&[E, R], 2),
+            Func::Xl(x) => {
+                return if (x.min..=x.max).contains(&args.len()) {
+                    Ok(())
+                } else {
+                    Err(format!("expected {}", x.sig))
+                }
+            }
         };
         let aggregate = matches!(
             self,
@@ -152,7 +203,7 @@ impl Func {
         );
         // Aggregates take any mix of ranges, named ranges and values.
         if aggregate {
-            return if args.is_empty() {
+            return if args.iter().all(|a| *a == Arg::Omitted) {
                 Err(format!("expected {}", self.signature()))
             } else {
                 Ok(())
@@ -173,7 +224,11 @@ impl Func {
                 Err(format!("expected {}", self.signature()))
             };
         }
+        // These take ranges too, as in Excel.
         let variadic = matches!(self, Func::And | Func::Or | Func::Concat);
+        if variadic && !args.is_empty() && !args.contains(&Arg::Omitted) {
+            return Ok(());
+        }
         let ok_len = if variadic {
             args.len() >= min
         } else {
@@ -213,6 +268,12 @@ pub enum Op {
     Gt,
     Le,
     Ge,
+    /// `^`
+    Pow,
+    /// `=` and `<>`: equal as Excel has it, whatever the capitals, a blank
+    /// being both 0 and "".
+    Same,
+    Differs,
 }
 
 const MAX_DEPTH: usize = 200;
@@ -231,7 +292,7 @@ fn nesting(toks: &[Tok]) -> usize {
                 parens = parens.saturating_sub(1);
                 expect_value = false;
             }
-            Tok::Op(Op::Sub) if expect_value => unary += 1,
+            Tok::Op(Op::Sub | Op::Add) if expect_value => unary += 1,
             Tok::Op(_) | Tok::Comma => expect_value = true,
             _ => {
                 unary = 0;
@@ -255,7 +316,7 @@ pub fn parse(src: &str) -> Result<Ast, String> {
     let ast = p.comparison()?;
     match p.peek() {
         None => Ok(ast),
-        Some(t) => Err(format!("unexpected {t:?}")),
+        Some(t) => Err(format!("{} isn't expected there", t.shown())),
     }
 }
 
@@ -294,11 +355,12 @@ fn collect_refs(ast: &Ast, out: &mut Vec<String>) {
             for arg in args {
                 match arg {
                     Arg::Expr(inner) => collect_refs(inner, out),
-                    Arg::Range(cells) => out.extend(cells.iter().cloned()),
+                    Arg::Range(r) => out.extend(r.cells.iter().cloned()),
+                    Arg::Omitted => {}
                 }
             }
         }
-        Ast::Neg(inner) => collect_refs(inner, out),
+        Ast::Neg(inner) | Ast::Percent(inner) => collect_refs(inner, out),
         Ast::Bin(_, l, r) => {
             collect_refs(l, out);
             collect_refs(r, out);
@@ -309,39 +371,29 @@ fn collect_refs(ast: &Ast, out: &mut Vec<String>) {
 
 /// Every cell name the expression references, ranges expanded.
 pub fn deps(ast: &Ast) -> Vec<String> {
-    let mut out = Vec::new();
-    collect_deps(ast, &mut out);
-    out
+    let mut all = Vec::new();
+    collect_refs(ast, &mut all);
+    let mut seen = std::collections::HashSet::new();
+    // `{B2.mark}` depends on B2.
+    all.iter()
+        .map(|r| split_meta(r).0)
+        .filter(|r| seen.insert(r.to_string()))
+        .map(str::to_string)
+        .collect()
 }
 
-fn collect_deps(ast: &Ast, out: &mut Vec<String>) {
-    // `{B2.mark}` depends on B2.
-    let push = |name: &String, out: &mut Vec<String>| {
-        let name = split_meta(name).0;
-        if !out.iter().any(|o| o == name) {
-            out.push(name.to_string());
-        }
-    };
+/// Whether the expression's value depends on the day it's worked out.
+pub fn reads_today(ast: &Ast) -> bool {
     match ast {
-        Ast::Ref(name) => push(name, out),
-        Ast::Call(_, args) => {
-            for arg in args {
-                match arg {
-                    Arg::Expr(inner) => collect_deps(inner, out),
-                    Arg::Range(cells) => {
-                        for name in cells {
-                            push(name, out);
-                        }
-                    }
-                }
-            }
+        Ast::Call(f, args) => {
+            matches!(f, Func::Xl(x) if x.name == "today")
+                || args
+                    .iter()
+                    .any(|a| matches!(a, Arg::Expr(inner) if reads_today(inner)))
         }
-        Ast::Neg(inner) => collect_deps(inner, out),
-        Ast::Bin(_, l, r) => {
-            collect_deps(l, out);
-            collect_deps(r, out);
-        }
-        Ast::Num(_) | Ast::Str(_) => {}
+        Ast::Neg(inner) | Ast::Percent(inner) => reads_today(inner),
+        Ast::Bin(_, l, r) => reads_today(l) || reads_today(r),
+        Ast::Num(_) | Ast::Str(_) | Ast::Ref(_) => false,
     }
 }
 
@@ -360,9 +412,12 @@ pub const FAILED: &str = "\u{1}failed";
 /// The evaluation result for "an input it needs as a number isn't in yet".
 pub const WAITING: &str = "waiting for an answer";
 
+#[derive(Debug, Clone)]
 enum Val {
     Num(f64),
     Str(String),
+    /// A date, as its serial number.
+    Date(i64),
     Pending,
     Failed,
 }
@@ -372,7 +427,29 @@ impl Val {
         match self {
             Val::Num(n) => Some(*n),
             Val::Str(s) => parse_number(s),
+            Val::Date(d) => Some(*d as f64),
             Val::Pending | Val::Failed => None,
+        }
+    }
+
+    /// Its serial number, if this is a date or the text of one.
+    fn date(&self) -> Option<i64> {
+        match self {
+            Val::Date(d) => Some(*d),
+            Val::Str(s) => dates::parse(s),
+            _ => None,
+        }
+    }
+
+    fn bool(b: bool) -> Val {
+        Val::Str(b.to_string())
+    }
+
+    fn blank(&self) -> bool {
+        match self {
+            Val::Str(s) => s.trim().is_empty(),
+            Val::Pending | Val::Failed => true,
+            Val::Num(_) | Val::Date(_) => false,
         }
     }
 
@@ -380,6 +457,7 @@ impl Val {
         match self {
             Val::Num(n) => fmt_num(*n),
             Val::Str(s) => s.clone(),
+            Val::Date(d) => dates::iso(*d),
             Val::Pending | Val::Failed => String::new(),
         }
     }
@@ -495,6 +573,15 @@ fn eval_val(ast: &Ast, lookup: &dyn Fn(&str) -> String) -> Result<Val, String> {
                 None => Err(format!("not a number: {:?}", v.display())),
             }
         }
+        Ast::Percent(inner) => {
+            let v = eval_val(inner, lookup)?;
+            if let Some(e) = not_in(&v) {
+                return Err(e);
+            }
+            arith(&v)
+                .map(|n| Val::Num(n / 100.0))
+                .ok_or_else(|| not_a_number(&v))
+        }
         Ast::Bin(op, l, r) => {
             let l = eval_val(l, lookup)?;
             let r = eval_val(r, lookup)?;
@@ -504,13 +591,57 @@ fn eval_val(ast: &Ast, lookup: &dyn Fn(&str) -> String) -> Result<Val, String> {
 }
 
 /// A value as arithmetic reads it: a blank (an empty or missing cell) is 0,
-/// as in Excel; text that isn't a number has none.
+/// as in Excel, true is 1 and a date is its serial number; text that isn't a
+/// number has none.
 fn arith(v: &Val) -> Option<f64> {
-    if v.display().trim().is_empty() {
-        Some(0.0)
-    } else {
-        v.num()
+    if v.blank() {
+        return Some(0.0);
     }
+    if let Some(n) = v.num() {
+        return Some(n);
+    }
+    match v {
+        Val::Str(s) if s == "true" => Some(1.0),
+        Val::Str(s) if s == "false" => Some(0.0),
+        _ => v.date().map(|d| d as f64),
+    }
+}
+
+fn not_a_number(v: &Val) -> String {
+    let shown = v.display();
+    if dates::ambiguous(&shown) {
+        return format!(
+            "not a number: {shown:?}; a date like this reads differently by country, so write it as 2026-03-01"
+        );
+    }
+    format!("not a number: {shown:?}")
+}
+
+/// Which of two values comes first: numbers, dates, and text whatever its
+/// capitals. None for a number beside text, or a blank.
+fn order(l: &Val, r: &Val) -> Option<std::cmp::Ordering> {
+    if let Some((a, b)) = l.num().zip(r.num()) {
+        return tidy(a).partial_cmp(&tidy(b));
+    }
+    if let Some((a, b)) = l.date().zip(r.date()) {
+        return Some(a.cmp(&b));
+    }
+    let text = |v: &Val| match v {
+        Val::Str(s) if !v.blank() && v.num().is_none() => Some(s.to_lowercase()),
+        _ => None,
+    };
+    Some(text(l)?.cmp(&text(r)?))
+}
+
+/// Equal as Excel has it: whatever the capitals, a blank being 0 and "".
+fn same(l: &Val, r: &Val) -> bool {
+    match (l.blank(), r.blank()) {
+        (true, true) => return true,
+        (true, false) => return r.num() == Some(0.0),
+        (false, true) => return l.num() == Some(0.0),
+        (false, false) => {}
+    }
+    order(l, r).is_some_and(|o| o.is_eq())
 }
 
 fn eval_bin(op: Op, l: Val, r: Val) -> Result<Val, String> {
@@ -518,25 +649,58 @@ fn eval_bin(op: Op, l: Val, r: Val) -> Result<Val, String> {
     let bool_val = |b: bool| Val::Str(if b { "true" } else { "false" }.into());
     match op {
         Op::Concat => Ok(Val::Str(l.display() + &r.display())),
-        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Lt | Op::Gt | Op::Le | Op::Ge
+        // An answer not in yet is a blank beside text, but isn't 0.
+        Op::Same | Op::Differs => {
+            for (a, b) in [(&l, &r), (&r, &l)] {
+                if b.num().is_some() {
+                    if let Some(e) = not_in(a) {
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(bool_val(same(&l, &r) == (op == Op::Same)))
+        }
+        Op::Add
+        | Op::Sub
+        | Op::Mul
+        | Op::Div
+        | Op::Mod
+        | Op::Pow
+        | Op::Lt
+        | Op::Gt
+        | Op::Le
+        | Op::Ge
             if not_in(&l).or_else(|| not_in(&r)).is_some() =>
         {
             Err(not_in(&l).or_else(|| not_in(&r)).unwrap_or_default())
         }
-        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod => {
+        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Pow => {
             // Arithmetic only, as in Excel: text joins with &.
             let (a, b) = arith(&l).zip(arith(&r)).ok_or_else(|| {
-                let bad = if arith(&l).is_none() { l } else { r };
+                let bad = if arith(&l).is_none() { &l } else { &r };
                 let hint = if op == Op::Add {
                     "; join text with &"
                 } else {
                     ""
                 };
-                format!("not a number: {:?}{hint}", bad.display())
+                format!("{}{hint}", not_a_number(bad))
             })?;
+            // A date and some days is a date; between two dates it's the days.
+            let day =
+                |v: &Val| v.num().is_none() && v.date().is_some() || matches!(v, Val::Date(_));
+            let dated = |n: f64| {
+                if (1.0..2_958_466.0).contains(&n) {
+                    Val::Date(n.floor() as i64)
+                } else {
+                    Val::Num(n)
+                }
+            };
             match op {
+                Op::Add if day(&l) != day(&r) => Ok(dated(a + b)),
+                Op::Sub if day(&l) && !day(&r) => Ok(dated(a - b)),
                 Op::Add => Ok(Val::Num(a + b)),
                 Op::Sub => Ok(Val::Num(a - b)),
+                Op::Pow => functions::power(a, b),
                 Op::Mul => Ok(Val::Num(a * b)),
                 Op::Div if b == 0.0 => Err("division by zero".into()),
                 Op::Div => Ok(Val::Num(a / b)),
@@ -553,16 +717,15 @@ fn eval_bin(op: Op, l: Val, r: Val) -> Result<Val, String> {
             Ok(bool_val(if op == Op::Eq { equal } else { !equal }))
         }
         Op::Lt | Op::Gt | Op::Le | Op::Ge => {
-            let (a, b) = nums.ok_or_else(|| {
-                let bad = if l.num().is_none() { l } else { r };
-                format!("not a number: {:?}", bad.display())
+            let o = order(&l, &r).ok_or_else(|| {
+                let bad = if l.num().is_none() { &l } else { &r };
+                not_a_number(bad)
             })?;
-            let (a, b) = (tidy(a), tidy(b));
             Ok(bool_val(match op {
-                Op::Lt => a < b,
-                Op::Gt => a > b,
-                Op::Le => a <= b,
-                Op::Ge => a >= b,
+                Op::Lt => o.is_lt(),
+                Op::Gt => o.is_gt(),
+                Op::Le => o.is_le(),
+                Op::Ge => o.is_ge(),
                 _ => unreachable!(),
             }))
         }
@@ -573,22 +736,29 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
     // check_args ran at parse time, so argument shapes are guaranteed.
     let range = |i: usize| -> Result<Vec<String>, String> {
         let members = match &args[i] {
-            Arg::Range(cells) => cells.clone(),
+            Arg::Range(r) => r.cells.clone(),
             // A named range: the ref's value names the rectangle.
             Arg::Expr(Ast::Ref(name)) => {
                 let v = plain(lookup(name));
-                v.split_once(':')
-                    .and_then(|(a, b)| range_cells(a.trim(), b.trim()))
+                Range::named(&v)
                     .ok_or_else(|| format!("{name} is not a range: {v:?} (want e.g. A2:A20)"))?
+                    .cells
             }
-            Arg::Expr(_) => unreachable!("check_args guarantees a range"),
+            _ => unreachable!("check_args guarantees a range"),
         };
         Ok(members.iter().map(|n| plain(lookup(n))).collect())
     };
     let expr = |i: usize| -> Result<Val, String> {
         match &args[i] {
             Arg::Expr(ast) => eval_val(ast, lookup),
-            Arg::Range(_) => unreachable!("check_args guarantees an expression"),
+            _ => unreachable!("check_args guarantees an expression"),
+        }
+    };
+    // `and`, `or` and `concat` also read ranges.
+    let each = |i: usize| -> Result<Vec<Val>, String> {
+        match &args[i] {
+            Arg::Expr(ast) => Ok(vec![eval_val(ast, lookup)?]),
+            _ => Ok(range(i)?.into_iter().map(Val::Str).collect()),
         }
     };
 
@@ -601,14 +771,12 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
                     // A ref whose value is a range is a named range; otherwise one value.
                     Arg::Expr(Ast::Ref(name)) => {
                         let v = plain(lookup(name));
-                        match v
-                            .split_once(':')
-                            .and_then(|(a, b)| range_cells(a.trim(), b.trim()))
-                        {
+                        match Range::named(&v) {
                             Some(_) => values.extend(range(i)?),
                             None => values.push(v),
                         }
                     }
+                    Arg::Omitted => {}
                     Arg::Expr(ast) => values.push(eval_val(ast, lookup)?.display()),
                 }
             }
@@ -687,15 +855,21 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             // Lazy: only the taken branch evaluates, so the other may error.
             if truthy(&expr(0)?)? {
                 expr(1)
-            } else {
+            } else if args.len() == 3 {
                 expr(2)
+            } else {
+                Ok(Val::bool(false))
             }
         }
         Func::And | Func::Or => {
             let stop = f == Func::Or; // and stops on false, or stops on true
-            for i in 0..args.len() {
-                if truthy(&expr(i)?)? == stop {
-                    return Ok(Val::Str(stop.to_string()));
+            for (i, arg) in args.iter().enumerate() {
+                let ranged = !matches!(arg, Arg::Expr(_));
+                for v in each(i)? {
+                    // A range's blanks don't count either way, as in Excel.
+                    if !(ranged && v.blank()) && truthy(&v)? == stop {
+                        return Ok(Val::Str(stop.to_string()));
+                    }
                 }
             }
             Ok(Val::Str((!stop).to_string()))
@@ -704,7 +878,9 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         Func::Concat => {
             let mut out = String::new();
             for i in 0..args.len() {
-                out.push_str(&expr(i)?.display());
+                for v in each(i)? {
+                    out.push_str(&v.display());
+                }
             }
             Ok(Val::Str(out))
         }
@@ -728,6 +904,7 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             }
             Ok(Val::Str(results[pos].clone()))
         }
+        Func::Xl(x) => (x.run)(&functions::Call { args, lookup }),
     }
 }
 
@@ -795,10 +972,16 @@ fn matches_criterion(value: &str, criterion: &str) -> bool {
         _ if criterion.starts_with('<') => (Op::Lt, &criterion[1..]),
         _ => (Op::Eq, criterion),
     };
-    matches!(
-        eval_bin(op, Val::Str(value.to_string()), Val::Str(rest.trim().to_string())),
-        Ok(Val::Str(s)) if s == "true"
-    )
+    let (value, rest) = (
+        Val::Str(value.to_string()),
+        Val::Str(rest.trim().to_string()),
+    );
+    // More or less compares numbers and dates; text never has here.
+    let ordered = matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge);
+    if ordered && value.num().zip(rest.num()).is_none() && value.date().zip(rest.date()).is_none() {
+        return false;
+    }
+    matches!(eval_bin(op, value, rest), Ok(Val::Str(s)) if s == "true")
 }
 
 // ---- lexer & parser ----
@@ -810,12 +993,141 @@ enum Tok {
     Ident(String),
     /// `{name}`
     Ref(String),
-    /// `{A1:B3}`, already expanded to member names.
-    Range(Vec<String>),
+    /// `{A1:B3}` or `A1:B3`, already expanded to member names.
+    Range(Range),
     Op(Op),
+    /// `%` after a number, not between two (`Op::Mod`).
+    Percent,
     LParen,
     RParen,
     Comma,
+}
+
+impl Tok {
+    /// The token as an error message names it.
+    fn shown(&self) -> String {
+        match self {
+            Tok::Num(n) => fmt_num(*n),
+            Tok::Str(s) => format!("\"{s}\""),
+            Tok::Ident(s) | Tok::Ref(s) => s.clone(),
+            Tok::Range(r) => match (r.cells.first(), r.cells.last()) {
+                (Some(a), Some(b)) => format!("{a}:{b}"),
+                _ => "a range".into(),
+            },
+            Tok::Percent => "%".into(),
+            Tok::LParen => "(".into(),
+            Tok::RParen => ")".into(),
+            Tok::Comma => "a comma".into(),
+            Tok::Op(op) => match op {
+                Op::Concat => "&",
+                Op::Add => "+",
+                Op::Sub => "-",
+                Op::Mul => "*",
+                Op::Div => "/",
+                Op::Mod => "%",
+                Op::Pow => "^",
+                Op::Eq => "==",
+                Op::Ne => "!=",
+                Op::Same => "=",
+                Op::Differs => "<>",
+                Op::Lt => "<",
+                Op::Gt => ">",
+                Op::Le => "<=",
+                Op::Ge => ">=",
+            }
+            .into(),
+        }
+    }
+}
+
+fn got(t: Option<Tok>) -> String {
+    t.map_or("the end of the formula".into(), |t| t.shown())
+}
+
+/// The most cells a range typed without braces may cover. `A1:A1048576` is a
+/// slip of the hand here, and would hold the board up for minutes.
+const MAX_RANGE: u64 = 100_000;
+
+/// Where a cell written at `i` ends (`B2`, `$B$2`, `Notes!A2`,
+/// `'My Notes'!A2`), if there is one.
+fn cell_at(src: &str, i: usize) -> Option<usize> {
+    let word = |i: usize| {
+        src[i..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '$' && c != '_')
+            .map_or(src.len(), |n| n + i)
+    };
+    if src[i..].starts_with('\'') {
+        return quoted_sheet_ref(src, i);
+    }
+    let end = word(i);
+    if src[end..].starts_with('!') && !src[end..].starts_with("!=") {
+        let stop = word(end + 1);
+        return A1Ref::parse(&src[end + 1..stop]).map(|_| stop);
+    }
+    A1Ref::parse(&src[i..end]).map(|_| end)
+}
+
+/// The range written at `i` without braces, and where it ends. None when
+/// there isn't one.
+fn range_at(src: &str, i: usize) -> Option<Result<(Range, usize), String>> {
+    let word = |i: usize| {
+        src[i..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '$')
+            .map_or(src.len(), |n| n + i)
+    };
+    let Some(mid) = cell_at(src, i) else {
+        // `A:A`, `2:5`, `b2:b4`.
+        let mid = word(i);
+        if mid == i || !src[mid..].starts_with(':') {
+            return None;
+        }
+        let written = &src[i..word(mid + 1)];
+        let upper = written.to_ascii_uppercase();
+        let lower = upper != written && upper.split(':').all(|c| A1Ref::parse(c).is_some());
+        return Some(Err(if lower {
+            format!("write cells in capitals: {upper}")
+        } else {
+            format!("{written} is a whole column or row; say which cells, like A2:A100")
+        }));
+    };
+    if !src[mid..].starts_with(':') {
+        return None;
+    }
+    let Some(end) = cell_at(src, mid + 1) else {
+        return Some(Err(format!("bad range {}", &src[i..word(mid + 1)])));
+    };
+    let (from, to) = (&src[i..mid], &src[mid + 1..end]);
+    let corner = |c: &str| A1Ref::parse(c.rsplit('!').next().unwrap_or(c));
+    if let (Some(a), Some(b)) = (corner(from), corner(to)) {
+        let size = u64::from(a.col.abs_diff(b.col) + 1) * u64::from(a.row.abs_diff(b.row) + 1);
+        if size > MAX_RANGE {
+            return Some(Err(format!(
+                "{from}:{to} is {size} cells; a formula reads up to {MAX_RANGE}"
+            )));
+        }
+    }
+    Some(
+        Range::rect(from, to)
+            .map(|r| (r, end))
+            .ok_or_else(|| format!("bad range {from}:{to}")),
+    )
+}
+
+/// Whether the `%` at `i` ends a percentage (`50%`) rather than asking for a
+/// remainder (`7 % 3`): nothing that could be divided by follows it. Before a
+/// minus it's a percentage after a plain number, as in `B2*15%-C2`.
+fn is_percent(src: &str, i: usize) -> bool {
+    let next = src[i + 1..].trim_start().chars().next();
+    match next {
+        None => true,
+        Some('-') => {
+            let start = src[..i]
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && !"._$}".contains(c))
+                .map_or(0, |n| n + 1);
+            src[start..i].parse::<f64>().is_ok()
+        }
+        Some(c) => "),*/+^&=<>!".contains(c),
+    }
 }
 
 /// Where a quoted-sheet reference starting at `i` (`'It''s'!$A$1`) ends,
@@ -858,7 +1170,10 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
         '-' => (Some(Tok::Op(Op::Sub)), i + 1),
         '*' => (Some(Tok::Op(Op::Mul)), i + 1),
         '/' => (Some(Tok::Op(Op::Div)), i + 1),
+        '^' => (Some(Tok::Op(Op::Pow)), i + 1),
+        '%' if is_percent(src, i) => (Some(Tok::Percent), i + 1),
         '%' => (Some(Tok::Op(Op::Mod)), i + 1),
+        '<' if bytes.get(i + 1) == Some(&b'>') => (Some(Tok::Op(Op::Differs)), i + 2),
         '=' | '!' | '<' | '>' => {
             let two = bytes.get(i + 1) == Some(&b'=');
             let op = match (c, two) {
@@ -866,13 +1181,24 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
                 ('!', true) => Op::Ne,
                 ('<', true) => Op::Le,
                 ('>', true) => Op::Ge,
+                ('=', false) => Op::Same,
                 ('<', false) => Op::Lt,
                 ('>', false) => Op::Gt,
-                _ => return Err(format!("unexpected {c:?}")),
+                _ => return Err(format!("{c} isn't expected there")),
             };
             (Some(Tok::Op(op)), i + if two { 2 } else { 1 })
         }
         '#' if src[i..].starts_with("#REF!") => return Err(DELETED.into()),
+        _ if range_at(src, i).is_some() => {
+            let (range, end) = range_at(src, i).expect("just looked")?;
+            (Some(Tok::Range(range)), end)
+        }
+        '$' => {
+            let end = cell_at(src, i).ok_or("$ isn't expected there")?;
+            let name =
+                ref_name(&src[i..end]).ok_or_else(|| format!("bad reference {}", &src[i..end]))?;
+            (Some(Tok::Ref(name)), end)
+        }
         '\'' | '"' => {
             // `'My Notes'!A2` (`''` is an apostrophe in a sheet's name):
             // a quoted sheet, then an A1 ref, not `!=`.
@@ -881,13 +1207,23 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
                     .ok_or_else(|| format!("bad reference {}", &src[i..stop]))?;
                 return Ok((Some(Tok::Ref(name)), stop));
             }
-            let end = src[i + 1..]
-                .find(c)
-                .ok_or_else(|| format!("unterminated string starting at {c}"))?;
-            (
-                Some(Tok::Str(src[i + 1..i + 1 + end].to_string())),
-                i + end + 2,
-            )
+            // A doubled quote is one, as in Excel: `"say ""hi"""`.
+            let mut text = String::new();
+            let mut at = i + 1;
+            loop {
+                let end = src[at..]
+                    .find(c)
+                    .ok_or_else(|| format!("unterminated string starting at {c}"))?
+                    + at;
+                text.push_str(&src[at..end]);
+                at = end + 1;
+                if !src[at..].starts_with(c) {
+                    break;
+                }
+                text.push(c);
+                at += 1;
+            }
+            (Some(Tok::Str(text)), at)
         }
         '{' => {
             let end = src[i..].find('}').ok_or("unterminated {")? + i;
@@ -909,7 +1245,11 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
                         None => name,
                     });
                 }
-                return Ok((Some(Tok::Range(names)), end + 1));
+                let list = Range {
+                    cells: names,
+                    cols: 1,
+                };
+                return Ok((Some(Tok::Range(list)), end + 1));
             }
             let (core, meta) = match body.trim().rsplit_once('.') {
                 Some((core, m)) if META.contains(&m) => (core, Some(m)),
@@ -927,9 +1267,12 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
             };
             let tok = match core.split_once(':') {
                 Some((from, to)) => {
-                    let cells = range_cells(from.trim(), to.trim())
+                    let r = Range::rect(from.trim(), to.trim())
                         .ok_or_else(|| format!("bad range {{{body}}}"))?;
-                    Tok::Range(cells.into_iter().map(with_meta).collect())
+                    Tok::Range(Range {
+                        cells: r.cells.into_iter().map(with_meta).collect(),
+                        cols: r.cols,
+                    })
                 }
                 None => match ref_name(core) {
                     Some(name) => Tok::Ref(with_meta(name)),
@@ -942,6 +1285,19 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
             let end = src[i..]
                 .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
                 .map_or(src.len(), |e| e + i);
+            // `1e3`, `2.5E-4`
+            let tail = &src[end..];
+            let sign = tail.len() - tail.trim_start_matches(['e', 'E']).len();
+            let power = (sign == 1).then(|| {
+                let rest = &tail[1..];
+                let signed = usize::from(rest.starts_with(['+', '-']));
+                let digits = rest[signed..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                (digits > 0).then_some(1 + signed + digits)
+            });
+            let end = end + power.flatten().unwrap_or(0);
             let n: f64 = src[i..end]
                 .parse()
                 .map_err(|_| format!("bad number {:?}", &src[i..end]))?;
@@ -962,7 +1318,12 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
             }
             (Some(Tok::Ident(src[i..end].to_string())), end)
         }
-        _ => return Err(format!("unexpected {c:?}")),
+        ':' => return Err("a range names two cells, like A2:A9".into()),
+        ';' => return Err("separate arguments with commas, not semicolons".into()),
+        _ => {
+            let c = src[i..].chars().next().unwrap_or(c);
+            return Err(format!("{c} isn't expected there"));
+        }
     })
 }
 
@@ -977,11 +1338,11 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
-/// Where a formula names a cell without braces: `B2`, `Notes!$A$1`,
-/// `'My Notes'!A2`. Read with the formula's own tokens, so text in strings, in
-/// braces and function names (`LOG10(`) aren't taken for cells. What a formula
-/// can't read yet (`$B$2`, `A1:B3`) is stepped over, so a formula that doesn't
-/// compute has all its references found or none of them mangled.
+/// Where a formula names cells without braces: `B2`, `Notes!$A$1`,
+/// `'My Notes'!A2`, and a range `B2:C9` whole. Read with the formula's own
+/// tokens, so text in strings, in braces and function names (`LOG10(`) aren't
+/// taken for cells. What a formula can't read is stepped over, so one that
+/// doesn't compute still has its references found and none of them mangled.
 pub fn bare_refs(src: &str) -> Vec<std::ops::Range<usize>> {
     let word = |i: usize, extra: &str| {
         src[i..]
@@ -1000,8 +1361,19 @@ pub fn bare_refs(src: &str) -> Vec<std::ops::Range<usize>> {
             },
             // A string with no end.
             ('"' | '\'', Err(_)) => break,
-            // A reference with its sheet.
-            (_, Ok((Some(Tok::Ref(_)), next))) => {
+            // A range too big to read still moves whole.
+            (_, Err(_)) if cell_at(src, i).is_some_and(|mid| src[mid..].starts_with(':')) => {
+                let mid = cell_at(src, i).expect("just looked");
+                match cell_at(src, mid + 1) {
+                    Some(end) => {
+                        out.push(i..end);
+                        end
+                    }
+                    None => mid + 1,
+                }
+            }
+            // A range, or a reference with its sheet or anchors.
+            (_, Ok((Some(Tok::Ref(_) | Tok::Range(_)), next))) => {
                 out.push(i..next);
                 next
             }
@@ -1017,6 +1389,38 @@ pub fn bare_refs(src: &str) -> Vec<std::ops::Range<usize>> {
             (_, Ok((_, next))) => next,
             (_, Err(_)) => i + c.len_utf8(),
         };
+    }
+    out
+}
+
+/// A formula as typed, with cells written small put in capitals, as Excel does
+/// on Enter: `=sum(b2:b4)` is `=sum(B2:B4)`. A word that names a cell on the
+/// board (`is_name`) is that cell.
+pub fn capitals(src: &str, is_name: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while let Some(c) = src[i..].chars().next() {
+        let quoted = |close: char| src[i + 1..].find(close).map_or(src.len(), |n| i + n + 2);
+        let next = match c {
+            '{' => quoted('}'),
+            '"' | '\'' => quoted(c),
+            c if c == '$' || c == '_' || c.is_ascii_alphanumeric() => src[i..]
+                .find(|c: char| !(c == '$' || c == '_' || c.is_ascii_alphanumeric()))
+                .map_or(src.len(), |n| i + n),
+            c => i + c.len_utf8(),
+        };
+        let word = &src[i..next];
+        let upper = word.to_ascii_uppercase();
+        let letters = upper.trim_start_matches('$').chars();
+        let cell = letters.take_while(char::is_ascii_uppercase).count() <= 3
+            && A1Ref::parse(&upper).is_some();
+        let rest = src[next..].trim_start();
+        if cell && !is_name(word) && !rest.starts_with(['(', '!', '.']) {
+            out.push_str(&upper);
+        } else {
+            out.push_str(word);
+        }
+        i = next;
     }
     out
 }
@@ -1040,7 +1444,10 @@ impl Parser {
     fn comparison(&mut self) -> Result<Ast, String> {
         let left = self.joined()?;
         if let Some(Tok::Op(op)) = self.peek() {
-            if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge) {
+            if matches!(
+                op,
+                Op::Eq | Op::Ne | Op::Same | Op::Differs | Op::Lt | Op::Gt | Op::Le | Op::Ge
+            ) {
                 let op = *op;
                 self.pos += 1;
                 let right = self.joined()?;
@@ -1074,12 +1481,23 @@ impl Parser {
     }
 
     fn term(&mut self) -> Result<Ast, String> {
-        let mut left = self.unary()?;
+        let mut left = self.power()?;
         while let Some(Tok::Op(op @ (Op::Mul | Op::Div | Op::Mod))) = self.peek() {
             let op = *op;
             self.pos += 1;
-            let right = self.unary()?;
+            let right = self.power()?;
             left = Ast::Bin(op, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    /// `^` from the left, looser than a minus sign, as in Excel: `-2^2` is 4.
+    fn power(&mut self) -> Result<Ast, String> {
+        let mut left = self.unary()?;
+        while let Some(Tok::Op(Op::Pow)) = self.peek() {
+            self.pos += 1;
+            let right = self.unary()?;
+            left = Ast::Bin(Op::Pow, Box::new(left), Box::new(right));
         }
         Ok(left)
     }
@@ -1089,7 +1507,16 @@ impl Parser {
             self.pos += 1;
             return Ok(Ast::Neg(Box::new(self.unary()?)));
         }
-        self.primary()
+        if matches!(self.peek(), Some(Tok::Op(Op::Add))) {
+            self.pos += 1;
+            return self.unary();
+        }
+        let mut value = self.primary()?;
+        while matches!(self.peek(), Some(Tok::Percent)) {
+            self.pos += 1;
+            value = Ast::Percent(Box::new(value));
+        }
+        Ok(value)
     }
 
     fn primary(&mut self) -> Result<Ast, String> {
@@ -1099,7 +1526,13 @@ impl Parser {
             Some(Tok::Ref(name)) => Ok(Ast::Ref(name)),
             Some(Tok::Ident(word)) => match word.to_ascii_lowercase().as_str() {
                 // Keywords, not refs; case-insensitive like function names.
-                lower @ ("true" | "false") => Ok(Ast::Str(lower.to_string())),
+                lower @ ("true" | "false") => {
+                    // Excel also writes them TRUE().
+                    if matches!(self.toks[self.pos..], [Tok::LParen, Tok::RParen, ..]) {
+                        self.pos += 2;
+                    }
+                    Ok(Ast::Str(lower.to_string()))
+                }
                 _ if matches!(self.peek(), Some(Tok::LParen)) => match Func::from_name(&word) {
                     Some(f) => self.call(f),
                     None => Err(format!("unknown function {word}()")),
@@ -1110,11 +1543,14 @@ impl Parser {
                 let inner = self.comparison()?;
                 match self.next() {
                     Some(Tok::RParen) => Ok(inner),
-                    other => Err(format!("expected ), got {other:?}")),
+                    other => Err(format!("expected ), got {}", got(other))),
                 }
             }
-            Some(Tok::Range(_)) => Err("range only allowed as a function argument".into()),
-            other => Err(format!("expected a value, got {other:?}")),
+            Some(r @ Tok::Range(_)) => Err(format!(
+                "{} is a range: put it in a function, like sum({0})",
+                r.shown()
+            )),
+            other => Err(format!("expected a value, got {}", got(other))),
         }
     }
 
@@ -1125,22 +1561,35 @@ impl Parser {
         if !matches!(self.peek(), Some(Tok::RParen)) {
             loop {
                 if let Some(Tok::Range(_)) = self.peek() {
-                    let Some(Tok::Range(cells)) = self.next() else {
+                    let Some(Tok::Range(r)) = self.next() else {
                         unreachable!()
                     };
-                    args.push(Arg::Range(cells));
+                    if !matches!(self.peek(), None | Some(Tok::Comma | Tok::RParen)) {
+                        return Err(format!(
+                            "{} is a range, and arithmetic works on one cell at a time",
+                            Tok::Range(r).shown()
+                        ));
+                    }
+                    args.push(Arg::Range(r));
+                } else if matches!(self.peek(), Some(Tok::Comma | Tok::RParen)) {
+                    args.push(Arg::Omitted);
                 } else {
                     args.push(Arg::Expr(self.comparison()?));
                 }
                 match self.next() {
                     Some(Tok::Comma) => continue,
                     Some(Tok::RParen) => break,
-                    other => return Err(format!("expected , or ), got {other:?}")),
+                    other => return Err(format!("expected , or ), got {}", got(other))),
                 }
             }
         } else {
             self.pos += 1; // )
         }
+        // With a type it's Excel's; without one, exact, as it always was.
+        let f = match f {
+            Func::Match if args.len() > 2 => Func::from_name("matchtype").expect("in the table"),
+            f => f,
+        };
         f.check_args(&args)?;
         Ok(Ast::Call(f, args))
     }
@@ -1481,9 +1930,9 @@ mod tests {
     #[test]
     fn call_shape_errors() {
         // Wrong arity or argument shape names the signature.
-        assert!(parse("if(1, 2)")
+        assert!(parse("if(1)")
             .unwrap_err()
-            .contains("if(cond, then, else)"));
+            .contains("if(cond, then[, else])"));
         assert!(parse("sum()")
             .unwrap_err()
             .contains("sum(range or value, ...)"));
@@ -1510,6 +1959,187 @@ mod tests {
         assert!(parse("{bad name}").is_err());
         assert!(parse("1 +").is_err());
         assert!(parse("'unterminated").is_err());
+    }
+
+    /// What people type out of habit from Excel.
+    #[test]
+    fn formulas_as_typed_in_excel() {
+        let cells = [
+            ("A2", "Desk"),
+            ("A3", "Chair"),
+            ("B2", "250"),
+            ("B3", "$1,200"),
+            ("C2", "5"),
+            ("Notes!A1", "7"),
+            ("My Notes!A1", "8"),
+            ("yes", ""),
+        ];
+        for (src, want) in [
+            ("SUM(B2:B3)", "1450"),
+            ("sum($B$2:B$3, C2)", "1455"),
+            ("SUM(Notes!A1:A2) + SUM('My Notes'!A1:B1)", "15"),
+            ("$B$2*2", "500"),
+            ("Notes!$A$1+1", "8"),
+            ("2^3", "8"),
+            ("2^3^2", "64"),
+            ("-2^2", "4"),
+            ("2*3^2", "18"),
+            ("2^-1", "0.5"),
+            ("+B2", "250"),
+            ("B2*10%", "25"),
+            ("50%", "0.5"),
+            ("B2*10%-C2", "20"),
+            ("(1+1)%", "0.02"),
+            ("1e3+2.5E-1", "1000.25"),
+            ("IF(B2=250,\"big\",\"small\")", "big"),
+            ("IF(A2=\"desk\",1,0)", "1"),
+            ("A2<>\"Chair\"", "true"),
+            ("IF(B2>1000,1)", "false"),
+            ("Z9=0", "true"),
+            ("Z9=\"\"", "true"),
+            ("B2=0", "false"),
+            ("A2=0", "false"),
+            ("\"say \"\"hi\"\"\"", "say \"hi\""),
+            ("'it''s'", "it's"),
+            ("(B2>1)*(C2>1)", "1"),
+            ("A3<A2", "true"),
+            ("TRUE()", "true"),
+            ("AND(B2:B3)", "true"),
+            ("CONCAT(A2:A3, 1)", "DeskChair1"),
+            ("AVERAGE(B2,C2)", "127.5"),
+            ("COUNTA(A2:A9)", "2"),
+        ] {
+            assert_eq!(ev(src, &cells).as_deref(), Ok(want), "{src}");
+        }
+    }
+
+    /// What formulas meant before any of that, they still mean.
+    #[test]
+    fn what_was_there_first_keeps_its_meaning() {
+        let cells = [
+            ("a", "Yes"),
+            ("b", "7"),
+            ("e", ""),
+            ("A1", "x"),
+            ("A2", "5"),
+        ];
+        for (src, want) in [
+            ("{a} == 'yes'", "false"),
+            ("{e} == 0", "false"),
+            ("{b} % 4", "3"),
+            ("{b} %4", "3"),
+            ("{b}%-4", "3"),
+            ("b % -4", "3"),
+            ("count({A1:A3})", "2"),
+            ("countif({A1:A3}, 'X')", "0"),
+            ("countif({A1:A3}, '<z')", "0"),
+            ("match('x', {A1:A2})", "1"),
+        ] {
+            assert_eq!(ev(src, &cells).as_deref(), Ok(want), "{src}");
+        }
+        // These still aren't answers, so a wait on them isn't met.
+        for src in ["{e} < 5", "{e} > 0", "{a} > 5", "match('X', {A1:A2})"] {
+            assert!(ev(src, &cells).is_err(), "{src}");
+        }
+    }
+
+    #[test]
+    fn an_answer_not_in_yet_is_blank_beside_text_and_waited_for_beside_a_number() {
+        let look = |_: &str| PENDING.to_string();
+        let run = |src: &str| eval(&parse(src).unwrap(), &look);
+        assert_eq!(run("{a} = ''").as_deref(), Ok("true"));
+        for src in [
+            "{a} = 0",
+            "0 <> {a}",
+            "{a} ^ 2",
+            "{a}%",
+            "iferror({a} * 2, 0)",
+            "int({a})",
+        ] {
+            assert_eq!(run(src).unwrap_err(), WAITING, "{src}");
+        }
+    }
+
+    #[test]
+    fn dates_add_up() {
+        let cells = [
+            ("C2", "2026-03-01"),
+            ("C3", "4 Mar 2026"),
+            ("C4", "3/4/2026"),
+            ("n", "30"),
+        ];
+        for (src, want) in [
+            ("C3-C2", "3"),
+            ("C2+30", "2026-03-31"),
+            ("30+C2", "2026-03-31"),
+            ("C2-1", "2026-02-28"),
+            ("C2+n", "2026-03-31"),
+            ("C3>C2", "true"),
+            ("C2 = DATE(2026,3,1)", "true"),
+            ("{C2} == '2026-03-01'", "true"),
+            ("(C3-C2)*2", "6"),
+            ("countif({C2:C3}, '>2026-03-02')", "1"),
+        ] {
+            assert_eq!(ev(src, &cells).as_deref(), Ok(want), "{src}");
+        }
+        let e = ev("C4-C2", &cells).unwrap_err();
+        assert!(e.contains("by country"), "{e}");
+    }
+
+    /// Errors say what's wrong in the formula's own words.
+    #[test]
+    fn errors_read_plainly() {
+        for (src, says) in [
+            ("1 +", "the end of the formula"),
+            ("SUM(B2:B4", "the end of the formula"),
+            ("1 > > 2", "got >"),
+            ("SUM(A:A)", "whole column"),
+            ("SUM(2:5)", "whole column or row"),
+            ("sum(b2:b4)", "B2:B4"),
+            ("A1:A3", "put it in a function"),
+            ("SUM(A1:A3*2)", "one cell at a time"),
+            ("SUM(A1:Z99999)", "2599974 cells"),
+            ("SUM(A1;A2)", "commas"),
+            ("$x", "$ isn't expected"),
+            ("1 é", "é isn't expected"),
+        ] {
+            let e = parse(src).unwrap_err();
+            assert!(e.contains(says), "{src}: {e}");
+            assert!(!e.contains("Some(") && !e.contains("Op("), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn cells_typed_small_become_capitals() {
+        for (src, want) in [
+            ("=sum(b2:b4)+$c$1", "=sum(B2:B4)+$C$1"),
+            ("=q1 + v2 + total9", "=q1 + V2 + total9"),
+            (
+                "=log10(a1) & 'a1' & \"a1\" & {a1}",
+                "=log10(A1) & 'a1' & \"a1\" & {a1}",
+            ),
+            ("=b2!A1 + 1e3 + é1", "=b2!A1 + 1e3 + éa1"),
+        ] {
+            let want = want.replace("éa1", "é1");
+            assert_eq!(capitals(src, &|n| n == "q1"), want);
+        }
+    }
+
+    #[test]
+    fn bare_ranges_are_found_whole() {
+        let found = |src: &str| -> Vec<String> {
+            bare_refs(src)
+                .into_iter()
+                .map(|r| src[r].to_string())
+                .collect()
+        };
+        assert_eq!(
+            found("SUM(B2:B4)+$C$1*Notes!A1:A3+'My N'!$A$1:B2&LOG10(D4)"),
+            ["B2:B4", "$C$1", "Notes!A1:A3", "'My N'!$A$1:B2", "D4"]
+        );
+        // Too big to read, but it still moves.
+        assert_eq!(found("SUM(A1:Z99999)"), ["A1:Z99999"]);
+        assert_eq!(found("{B2:B4} & \"B2:B4\""), Vec::<String>::new());
     }
 
     #[test]

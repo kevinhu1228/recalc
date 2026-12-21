@@ -479,7 +479,8 @@ pub(super) fn rewritten_is_ref(out: &str) -> bool {
     out.ends_with("{#REF!")
 }
 
-/// Rewrite the references a formula makes without braces (`=B2*C2`) through
+/// Rewrite the references and ranges a formula makes without braces (`=B2*C2`,
+/// `=SUM(B2:B9)`) through
 /// `f`; None leaves one as written. In a command or a prompt a plain word is
 /// only a word, so those pass through.
 fn map_bare(src: &str, f: &dyn Fn(&str) -> Option<String>) -> String {
@@ -515,25 +516,15 @@ pub(super) fn shift_refs(src: &str, dcol: i64, drow: i64) -> String {
             A1Ref::parse(rest)?.shifted(dcol, drow)?
         ))
     };
-    let src = map_bare(src, &shift_name);
-    let mut out = String::new();
-    let mut rest = src.as_str();
-    while let Some(open) = rest.find('{') {
-        let shell_var = rest[..open].ends_with('$');
-        out.push_str(&rest[..=open]);
-        rest = &rest[open + 1..];
-        if shell_var {
-            continue;
+    let one = |item: &str| -> Option<String> {
+        match expr::split_meta(item.trim()) {
+            (a, Some(m)) => shift_name(a.trim()).map(|a| format!("{a}.{m}")),
+            (a, None) => shift_name(a),
         }
-        let Some(close) = rest.find('}') else { break };
-        let (body, meta) = split_range_meta(&rest[..close]);
-        let one = |item: &str| -> Option<String> {
-            match expr::split_meta(item.trim()) {
-                (a, Some(m)) => shift_name(a.trim()).map(|a| format!("{a}.{m}")),
-                (a, None) => shift_name(a),
-            }
-        };
-        let shifted = if is_ref_list(body) {
+    };
+    // What's inside braces, or a reference or range without them.
+    let shift = |body: &str| -> Option<String> {
+        if is_ref_list(body) {
             // `{a, B2}`: a formula's list; each item shifts on its own.
             let items: Vec<String> = body
                 .split(',')
@@ -558,8 +549,21 @@ pub(super) fn shift_refs(src: &str, dcol: i64, drow: i64) -> String {
             }
         } else {
             one(body)
-        };
-        out.push_str(&shifted.unwrap_or_else(|| body.to_string()));
+        }
+    };
+    let src = map_bare(src, &shift);
+    let mut out = String::new();
+    let mut rest = src.as_str();
+    while let Some(open) = rest.find('{') {
+        let shell_var = rest[..open].ends_with('$');
+        out.push_str(&rest[..=open]);
+        rest = &rest[open + 1..];
+        if shell_var {
+            continue;
+        }
+        let Some(close) = rest.find('}') else { break };
+        let (body, meta) = split_range_meta(&rest[..close]);
+        out.push_str(&shift(body).unwrap_or_else(|| body.to_string()));
         out.push_str(meta);
         out.push('}');
         rest = &rest[close + 1..];
@@ -650,34 +654,22 @@ pub(super) fn remap_refs(
         relabel(name, f)
     };
     let is_ref = |name: &str| parts(name).is_some();
-    let src = map_bare(src, &|name| {
-        is_ref(name).then(|| rename(name, cell).unwrap_or_else(|| "#REF!".to_string()))
-    });
-    let mut out = String::new();
-    let mut rest = src.as_str();
-    while let Some(open) = rest.find('{') {
-        let shell_var = rest[..open].ends_with('$');
-        out.push_str(&rest[..=open]);
-        rest = &rest[open + 1..];
-        if shell_var {
-            continue;
+    let one = |item: &str| -> String {
+        let item = item.trim();
+        let (a, m) = expr::split_meta(item);
+        let a = a.trim();
+        match parts(a) {
+            None => item.to_string(),
+            Some(_) => match (rename(a, cell), m) {
+                (Some(a), Some(m)) => format!("{a}.{m}"),
+                (Some(a), None) => a,
+                (None, _) => "#REF!".to_string(),
+            },
         }
-        let Some(close) = rest.find('}') else { break };
-        let (body, meta) = split_range_meta(&rest[..close]);
-        let one = |item: &str| -> String {
-            let item = item.trim();
-            let (a, m) = expr::split_meta(item);
-            let a = a.trim();
-            match parts(a) {
-                None => item.to_string(),
-                Some(_) => match (rename(a, cell), m) {
-                    (Some(a), Some(m)) => format!("{a}.{m}"),
-                    (Some(a), None) => a,
-                    (None, _) => "#REF!".to_string(),
-                },
-            }
-        };
-        let rewritten = if is_ref_list(body) {
+    };
+    // What's inside braces, or a reference or range without them.
+    let rewrite = |body: &str| -> Option<String> {
+        if is_ref_list(body) {
             // `{a, B2}`: a formula's list; each item moves on its own.
             let items: Vec<String> = body.split(',').map(one).collect();
             let same = items
@@ -733,8 +725,21 @@ pub(super) fn remap_refs(
                 (Some(a), None) => a,
                 (None, _) => "#REF!".to_string(),
             })
-        };
-        out.push_str(&rewritten.unwrap_or_else(|| body.to_string()));
+        }
+    };
+    let src = map_bare(src, &rewrite);
+    let mut out = String::new();
+    let mut rest = src.as_str();
+    while let Some(open) = rest.find('{') {
+        let shell_var = rest[..open].ends_with('$');
+        out.push_str(&rest[..=open]);
+        rest = &rest[open + 1..];
+        if shell_var {
+            continue;
+        }
+        let Some(close) = rest.find('}') else { break };
+        let (body, meta) = split_range_meta(&rest[..close]);
+        out.push_str(&rewrite(body).unwrap_or_else(|| body.to_string()));
         if !rewritten_is_ref(&out) {
             out.push_str(meta);
         }
@@ -751,11 +756,6 @@ pub(super) fn remap_refs(
 /// `Notes!A2` moves too, but never text inside its strings, and a command's or
 /// prompt's plain words stay as written.
 pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>) -> String {
-    let names_it = |item: &str| -> bool {
-        crate::model::ref_sheet(item.trim())
-            .and_then(|(sheet, _)| sheet)
-            .is_some_and(|s| s.eq_ignore_ascii_case(from))
-    };
     // `item` with its sheet prefix swapped; None when it doesn't name `from`.
     let swap = |item: &str| -> Option<String> {
         let (sheet, rest) = crate::model::ref_sheet(item.trim())?;
@@ -767,7 +767,22 @@ pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>) -> String 
             None => "#REF!".to_string(),
         })
     };
-    let src = map_bare(src, &swap);
+    // A single ref, a suffixed one (`:raw`, `.code`) or a range whose second
+    // corner may name the sheet too (`Notes!A1:Notes!A2`).
+    let retarget = |body: &str| -> Option<String> {
+        let swapped = swap(body)?;
+        if to.is_none() {
+            return Some("#REF!".to_string());
+        }
+        Some(match swapped.split_once(':') {
+            Some((first, second)) => match swap(second) {
+                Some(second) => format!("{first}:{second}"),
+                None => swapped,
+            },
+            None => swapped,
+        })
+    };
+    let src = map_bare(src, &retarget);
     let mut out = String::new();
     let mut rest = src.as_str();
     while let Some(open) = rest.find('{') {
@@ -790,21 +805,8 @@ pub(super) fn retarget_sheet(src: &str, from: &str, to: Option<&str>) -> String 
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
-        } else if !names_it(body) {
-            body.to_string()
-        } else if to.is_none() {
-            "#REF!".to_string()
         } else {
-            // A single ref, a suffixed one (`:raw`, `.code`) or a range whose
-            // second corner may name the sheet too (`Notes!A1:Notes!A2`).
-            let swapped = swap(body).unwrap_or_else(|| body.to_string());
-            match swapped.split_once(':') {
-                Some((first, second)) => match swap(second) {
-                    Some(second) => format!("{first}:{second}"),
-                    None => swapped,
-                },
-                None => swapped,
-            }
+            retarget(body).unwrap_or_else(|| body.to_string())
         };
         out.push_str(&rewritten);
         out.push('}');

@@ -130,6 +130,7 @@ impl Engine {
                 _ => String::new(),
             },
             None => c.value.clone(),
+            Some(expr::IN_ERROR) => matches!(c.state, CellState::Error(_)).to_string(),
             Some("code") => c.exit_code.map(|v| v.to_string()).unwrap_or_default(),
             // Trimmed as a value's stdout is.
             Some("err") => c.stderr.trim_end().to_string(),
@@ -178,21 +179,7 @@ impl Engine {
                 let Some(source) = cell.source.clone() else {
                     return Ok(());
                 };
-                // Record what the formula reads: a named range's members are deps only
-                // evaluation discovers, and an untaken branch isn't one.
-                let read = std::cell::RefCell::new(Vec::new());
-                let result = expr::parse(def_body(&source)).and_then(|ast| {
-                    expr::eval(&ast, &|dep| {
-                        let dep = self.qualify(dep, Some(name));
-                        let mut read = read.borrow_mut();
-                        let base = expr::split_meta(&dep).0;
-                        if !read.iter().any(|d| d == base) {
-                            read.push(base.to_string());
-                        }
-                        self.formula_lookup(&dep)
-                    })
-                });
-                let read = read.into_inner();
+                let (result, read) = self.eval_formula(name, &source);
                 // A number it needs isn't in yet: wait for it, rather than
                 // compute from a blank (see `expr::PENDING`).
                 let held =
@@ -284,6 +271,59 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    /// Work out the formula `source` as cell `name` would. Also what it read: a
+    /// named range's members are deps only evaluation discovers, and an
+    /// untaken branch isn't one.
+    pub(super) fn eval_formula(
+        &self,
+        name: &str,
+        source: &str,
+    ) -> (Result<String, String>, Vec<String>) {
+        let read = std::cell::RefCell::new((HashSet::new(), Vec::new()));
+        let result = expr::parse(def_body(source)).and_then(|ast| {
+            expr::eval(&ast, &|dep| {
+                let dep = self.qualify(dep, Some(name));
+                let base = expr::split_meta(&dep).0;
+                let (seen, order) = &mut *read.borrow_mut();
+                if !seen.contains(base) {
+                    seen.insert(base.to_string());
+                    order.push(base.to_string());
+                }
+                self.formula_lookup(&dep)
+            })
+        });
+        (result, read.into_inner().1)
+    }
+
+    /// Bring formulas that read today's date up to date when the day has
+    /// changed, or since the board was last open. Only those whose value moves
+    /// recompute, so nothing that reads one goes out of date for no reason.
+    pub(super) fn follow_today(&mut self) -> Result<bool> {
+        let today = expr::dates::today();
+        if !self.active || self.day == today {
+            return Ok(false);
+        }
+        self.day = today;
+        let moved: Vec<String> = self
+            .cells
+            .values()
+            .filter(|c| c.kind == CellKind::Expr && c.state != CellState::Awaiting)
+            .filter(|c| {
+                let source = c.source.as_deref().unwrap_or_default();
+                source.to_ascii_lowercase().contains("today")
+                    && expr::parse(def_body(source)).is_ok_and(|ast| expr::reads_today(&ast))
+                    && self
+                        .eval_formula(&c.name, source)
+                        .0
+                        .is_ok_and(|v| v != c.value)
+            })
+            .map(|c| c.name.clone())
+            .collect();
+        let any = !moved.is_empty();
+        self.recompute(moved)?;
+        Ok(any)
     }
 
     /// `interp_lookup` for a reference written in cell `host`.

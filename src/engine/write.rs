@@ -582,6 +582,16 @@ impl Engine {
             .collect()
     }
 
+    /// `content` as a person typing it in the grid means it (`expr::capitals`).
+    /// Not for agents and templates, which may name a cell before writing it.
+    pub fn as_typed(&self, content: &str) -> String {
+        if CellKind::of_source(content) == CellKind::Expr {
+            expr::capitals(content, &|n| self.cells.contains_key(n))
+        } else {
+            content.to_string()
+        }
+    }
+
     /// The content that recreates a cell: its source, or a literal's value.
     pub fn content(&self, name: &str) -> Option<String> {
         let cell = self.cells.get(name)?;

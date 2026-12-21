@@ -5509,3 +5509,156 @@ async fn undo_does_not_carry_a_sign_off_to_another_answer() {
     assert_eq!(value(&e, "A1"), "new");
     assert!(e.cells["A1"].verified(), "redo brings its sign-off back");
 }
+
+/// A range typed without braces moves exactly as one with them.
+#[test]
+fn bare_ranges_move_like_braced_ones() {
+    let bodies = [
+        "B2:B9",
+        "$B$2:C9",
+        "B5:B6",
+        "Notes!A5:A6",
+        "'My N'!B2:$C$7",
+        "B5",
+        "D9",
+    ];
+    for body in bodies {
+        for del in [true, false] {
+            for (at, n) in [(1, 1), (2, 1), (5, 2), (4, 4), (9, 1), (20, 1)] {
+                let cell = |c: u32, r: u32| match del {
+                    true if (at..at + n).contains(&r) => None,
+                    true if r >= at + n => Some((c, r - n)),
+                    false if r >= at => Some((c, r + n)),
+                    _ => Some((c, r)),
+                };
+                let corner = |c: u32, r: u32, _: bool, far: bool| match del {
+                    true if r >= at + n => (c, r - n),
+                    true if r >= at => (c, if far { at - 1 } else { at }),
+                    false if r >= at => (c, r + n),
+                    _ => (c, r),
+                };
+                for sheet in [None, Some("Notes")] {
+                    let on = |s: Option<&str>| s == sheet;
+                    let go = |src: String| remap_refs(&src, &cell, &corner, &on);
+                    let braced = go(format!("=SUM({{{body}}})+1"));
+                    let bare = go(format!("=SUM({body})+1"));
+                    assert_eq!(
+                        bare,
+                        braced.replace(['{', '}'], ""),
+                        "{body} {del} {at} {n}"
+                    );
+                }
+            }
+        }
+        let (bare, braced) = (format!("=SUM({body})"), format!("=SUM({{{body}}})"));
+        for (c, r) in [(0, 3), (2, 0), (-1, -1), (0, -9)] {
+            assert_eq!(
+                shift_refs(&bare, c, r),
+                shift_refs(&braced, c, r).replace(['{', '}'], "")
+            );
+        }
+        for to in [Some("Q 3"), None] {
+            assert_eq!(
+                structure::retarget_sheet(&bare, "notes", to),
+                structure::retarget_sheet(&braced, "notes", to).replace(['{', '}'], "")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn excel_formulas_follow_their_cells() {
+    let (_d, mut e) = engine();
+    for (n, v) in [
+        ("A2", "Desk"),
+        ("A3", "Chair"),
+        ("B2", "250"),
+        ("B3", "100"),
+        ("D1", "10%"),
+    ] {
+        e.set(n, v, Actor::Human).unwrap();
+    }
+    e.set("B4", "=SUM(B2:B3)*(1+$D$1)", Actor::Human).unwrap();
+    e.set("C2", "=VLOOKUP(\"chair\",$A$2:$B$3,2,FALSE)", Actor::Human)
+        .unwrap();
+    assert_eq!(
+        (value(&e, "B4"), value(&e, "C2")),
+        ("385".into(), "100".into())
+    );
+    e.set("B3", "200", Actor::Human).unwrap();
+    assert_eq!(
+        (value(&e, "B4"), value(&e, "C2")),
+        ("495".into(), "200".into())
+    );
+    // A row inside the range is in the range.
+    e.insert(None, Axis::Rows, 3, 1, Actor::Human).unwrap();
+    e.set("B3", "50", Actor::Human).unwrap();
+    assert_eq!(e.content("B5").as_deref(), Some("=SUM(B2:B4)*(1+$D$1)"));
+    assert_eq!(value(&e, "B5"), "550");
+    e.fill("B5", "C5", Fill::Right, Actor::Human).unwrap();
+    assert_eq!(e.content("C5").as_deref(), Some("=SUM(C2:C4)*(1+$D$1)"));
+    // The rows it was over go, and it says so.
+    e.delete(None, Axis::Rows, 2, 3, Actor::Human).unwrap();
+    assert_eq!(e.content("B2").as_deref(), Some("=SUM(#REF!)*(1+$D$1)"));
+    assert!(matches!(&e.cells["B2"].state, CellState::Error(m) if m.contains("deleted")));
+}
+
+/// A cell in error still shows its last good value, but IFERROR knows.
+#[tokio::test]
+async fn iferror_sees_a_cell_that_went_wrong() {
+    let (_d, mut e) = engine_with_agents("[agents]\nmine = \"exit 1\"\n");
+    e.set("A1", "4", Actor::Human).unwrap();
+    e.set("B1", "=8/A1", Actor::Human).unwrap();
+    e.set("C1", "=IFERROR(B1*10, \"check\")", Actor::Human)
+        .unwrap();
+    assert_eq!(value(&e, "C1"), "20");
+    e.set("A1", "0", Actor::Human).unwrap();
+    assert_eq!(value(&e, "B1"), "2", "as ever");
+    assert_eq!(value(&e, "C1"), "check");
+    e.set("A1", "2", Actor::Human).unwrap();
+    assert_eq!(value(&e, "C1"), "40");
+    // An agent run that failed; until then, the formula waits for it.
+    e.set("E1", "@mine('go')", Actor::Human).unwrap();
+    e.set("F1", "=IFERROR(E1+1, \"no answer\")", Actor::Human)
+        .unwrap();
+    assert_eq!(e.cells["F1"].state, CellState::Stale);
+    e.trigger("E1", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    assert!(matches!(e.cells["E1"].state, CellState::Error(_)));
+    assert_eq!(value(&e, "F1"), "no answer");
+}
+
+/// Formulas over today's date move on with the day, and only when they do.
+#[tokio::test]
+async fn today_moves_on_with_the_day() {
+    let (d, mut e) = engine();
+    let mut watch = e.watch().unwrap();
+    e.set("A1", "=TODAY()", Actor::Human).unwrap();
+    e.set(
+        "B1",
+        "=IF(A1>DATE(2020,1,1),\"open\",\"shut\")",
+        Actor::Human,
+    )
+    .unwrap();
+    e.set("C1", "@claude('it is {A1}')", Actor::Human).unwrap();
+    let today = expr::dates::iso(expr::dates::today());
+    assert_eq!(
+        (value(&e, "A1"), value(&e, "B1")),
+        (today.clone(), "open".into())
+    );
+    // The same day: an answer that read the date stays current.
+    e.cells.get_mut("C1").unwrap().state = CellState::Ok;
+    e.store.set_state(&e.cells["C1"]).unwrap();
+    e.pump(&mut watch).unwrap();
+    assert_eq!(e.cells["C1"].state, CellState::Ok);
+    e.shutdown();
+    drop((e, watch));
+    // Opened another day.
+    std::fs::write(d.path().join(".recalc/cells/A1"), "2019-12-31").unwrap();
+    let mut e = Engine::open(d.path()).unwrap();
+    let mut watch = e.watch().unwrap();
+    assert_eq!(value(&e, "A1"), "2019-12-31");
+    e.pump(&mut watch).unwrap();
+    assert_eq!(value(&e, "A1"), today);
+    assert_eq!(e.cells["C1"].state, CellState::Stale);
+}

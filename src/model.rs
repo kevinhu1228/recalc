@@ -1106,9 +1106,10 @@ pub fn a1_coord(name: &str) -> Option<(u32, u32)> {
     if row_s.is_empty() || !row_s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let col = col_s
-        .chars()
-        .fold(0u32, |acc, c| acc * 26 + (c as u32 - 'A' as u32 + 1));
+    // A long word in capitals isn't a column.
+    let col = col_s.chars().try_fold(0u32, |acc, c| {
+        acc.checked_mul(26)?.checked_add(c as u32 - 'A' as u32 + 1)
+    })?;
     let row: u32 = row_s.parse().ok()?;
     (row > 0).then_some((col, row))
 }

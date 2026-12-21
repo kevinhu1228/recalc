@@ -144,7 +144,7 @@ async fn set_cell(
                 }
             }
         }
-        _ => content,
+        _ => board.engine.as_typed(&content),
     };
     let was = board.engine.was(&name);
     board
