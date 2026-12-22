@@ -13,6 +13,8 @@ multi-part values use `|`.
   get=NAME             get_cell (registers the read)
   getrange=RANGE       get_range (registers the reads)
   sleep2=SECONDS       wait after the reads, before writing
+  touch=FILE           create FILE after the reads, to say they're done
+  until=FILE           wait for FILE before writing (a minute at most)
   set=NAME|CONTENT     set_cell
   guard=NAME|CONTENT   set_cell with if_unchanged: true
   cite=FILE|QUOTE      cite a passage for the cell being computed
@@ -235,6 +237,13 @@ for rng in opts.get("getrange", []):
 
 if one("sleep2"):
     time.sleep(float(one("sleep2")))
+if one("touch"):
+    open(one("touch"), "w").close()
+if one("until"):
+    for _ in range(600):
+        if os.path.exists(one("until")):
+            break
+        time.sleep(0.1)
 
 for name in opts.get("await", []):
     cell, _, pred = name.partition("|")

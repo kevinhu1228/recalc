@@ -416,11 +416,13 @@ await check("a cell edited under a running agent shows up as changed_inputs, and
   try {
     await dismissWelcome(app.page);
     await app.call("set_cell", { name: "A2", content: "old" });
-    await app.call("set_cell", { name: "B2", content: "@claude('fake: get=A2; sleep2=2; guard=C2|derived; report=D2')" });
+    await app.call("set_cell", { name: "B2", content: "@claude('fake: get=A2; touch=read.flag; until=edited.flag; guard=C2|derived; report=D2')" });
     await app.call("trigger", { name: "B2" });
-    await until(async () => (await cellOf(app, "B2")).state === "computing", { what: "the run to start" });
-    await app.page.waitForTimeout(600);
+    // The edit lands after the agent's read and before its write, however slow
+    // the computer.
+    await until(() => existsSync(join(app.dir, "read.flag")), { what: "the agent to read A2", timeout: 60000 });
     await app.call("set_cell", { name: "A2", content: "new" });
+    writeFileSync(join(app.dir, "edited.flag"), "");
     await settled(app, ["B2"]);
     const report = JSON.parse((await cellOf(app, "D2")).value);
     const guard = report.find((r) => r.tool === "set_cell" && r.args.if_unchanged);
