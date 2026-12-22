@@ -31,6 +31,8 @@ pub struct Report {
     pub sheets: usize,
     /// Formulas that came over as their values.
     pub kept: Vec<Kept>,
+    /// Documents its cells name, copied into the board.
+    pub documents: usize,
 }
 
 #[derive(Debug)]
@@ -56,6 +58,10 @@ impl Report {
                     "their values"
                 }
             );
+        }
+        if self.documents > 0 {
+            let them = n(self.documents, "document");
+            out += &format!("; copied in {them} its cells name");
         }
         if self.cells > 20_000 {
             out += ". A board this size is slow to open; fewer rows would help";
@@ -171,10 +177,61 @@ pub fn import(engine: &mut Engine, path: &Path, by: Actor) -> Result<Report> {
             (name, look.clone())
         })
         .collect();
+    report.documents = bring_documents(path, engine.dir(), values.iter().map(|(_, v)| v.as_str()))?;
     engine.fill_board(values, formulas, &looks, by.clone())?;
     engine.set_layout(&layout(&sheets, &view).to_string())?;
     note_kept(engine, &report, by)?;
     Ok(report)
+}
+
+/// Files a question can be asked of. A workbook's folder may hold anything.
+const DOCUMENTS: [&str; 17] = [
+    "pdf", "docx", "doc", "rtf", "txt", "md", "csv", "tsv", "xlsx", "pptx", "html", "htm", "eml",
+    "json", "png", "jpg", "jpeg",
+];
+
+/// Copy the documents the cells name from beside the workbook to the same
+/// place in the board, so `contracts/lease.pdf` still names one there. An
+/// agent, a citation and an export all stay inside the board's folder.
+fn bring_documents<'a>(
+    workbook: &Path,
+    board: &Path,
+    values: impl Iterator<Item = &'a str>,
+) -> Result<usize> {
+    let beside = workbook.canonicalize()?;
+    let beside = beside.parent().context("a workbook is in a folder")?;
+    let mut done = HashSet::new();
+    // A cell may list several: "a.pdf, b.pdf".
+    for name in values.flat_map(|v| v.split([',', '\n'])).map(str::trim) {
+        let rel = Path::new(name);
+        let is_document = rel
+            .extension()
+            .is_some_and(|e| DOCUMENTS.iter().any(|d| e.eq_ignore_ascii_case(d)));
+        // Plain names only: nothing hidden, and no way out of the folder.
+        let plain = rel.components().all(
+            |c| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.')),
+        );
+        // Agents take these as instructions, not as documents.
+        let instructs = rel.file_stem().is_some_and(|n| {
+            ["claude", "agents", "gemini"]
+                .iter()
+                .any(|x| n.eq_ignore_ascii_case(x))
+        });
+        if !is_document || !plain || instructs || done.contains(rel) {
+            continue;
+        }
+        let Ok(from) = beside.join(rel).canonicalize() else {
+            continue;
+        };
+        let to = board.join(rel);
+        if !from.starts_with(beside) || !from.is_file() || to.exists() {
+            continue;
+        }
+        std::fs::create_dir_all(to.parent().expect("inside the board"))?;
+        std::fs::copy(&from, &to).with_context(|| format!("copying {name}"))?;
+        done.insert(rel);
+    }
+    Ok(done.len())
 }
 
 /// Every worksheet's cells, formulas and looks.
@@ -1195,5 +1252,70 @@ mod tests {
             assert_eq!(clean(name), want);
             assert!(valid_sheet(&clean(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn documents_named_beside_the_workbook_come_into_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("work");
+        std::fs::create_dir_all(home.join("contracts/.hidden")).unwrap();
+        for f in [
+            "contracts/a.pdf",
+            "contracts/b.pdf",
+            "note.txt",
+            "CLAUDE.md",
+            "contracts/.hidden/c.pdf",
+            "run.sh",
+            "unnamed.pdf",
+        ] {
+            std::fs::write(home.join(f), f).unwrap();
+        }
+        std::fs::write(dir.path().join("secret.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("secret.txt"), home.join("link.txt")).unwrap();
+        let mut book = Workbook::new();
+        let s = book.add_worksheet();
+        for (row, v) in [
+            "File",
+            "contracts/a.pdf",
+            "contracts/a.pdf, contracts/b.pdf",
+            "note.txt",
+            "CLAUDE.md",
+            "contracts/.hidden/c.pdf",
+            "run.sh",
+            "../secret.txt",
+            "link.txt",
+            "gone.pdf",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.write(row as u32, 0, v).unwrap();
+        }
+        s.write(10, 0, dir.path().join("secret.txt").to_str().unwrap())
+            .unwrap();
+        let file = home.join("Book.xlsx");
+        book.save(&file).unwrap();
+        let board = dir.path().join("board");
+        std::fs::create_dir(&board).unwrap();
+        let mut e = Engine::open(&board).unwrap();
+        let report = import(&mut e, &file, Actor::Human).unwrap();
+        assert_eq!(report.documents, 3);
+        assert!(
+            report
+                .summary()
+                .ends_with("; copied in 3 documents its cells name"),
+            "{}",
+            report.summary()
+        );
+        let mut there: Vec<String> = ignore::WalkBuilder::new(&board)
+            .build()
+            .flatten()
+            .filter(|f| f.file_type().is_some_and(|t| t.is_file()))
+            .map(|f| f.path().strip_prefix(&board).unwrap().display().to_string())
+            .collect();
+        there.sort();
+        assert_eq!(there, ["contracts/a.pdf", "contracts/b.pdf", "note.txt"]);
+        assert_eq!(e.cell("A2").unwrap().value, "contracts/a.pdf");
     }
 }

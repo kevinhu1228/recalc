@@ -121,6 +121,8 @@ File → Open… takes an `.xlsx` and makes a new board of it in `~/Documents/re
 
 recalc checks every formula against the value Excel saved for it. One it can't read, or gets another answer for, comes over as Excel's value, and the sheet "Import notes" lists it with the reason. Where the same name means something else here, the formula is written with the function that does what Excel's did (`COUNT` becomes `COUNTNUMBERS`, `COUNTIF` becomes `COUNTMATCHES`).
 
+When cells name documents that sit beside the workbook (`contracts/lease.pdf`), the board gets its own copy of them, so a question column can ask about them right away. Later changes to the originals don't reach the copies.
+
 Charts, pivot tables, macros, comments, and cell colors don't come over, nor do workbooks with a password or more than 50,000 cells. A whole column (`A:A`) becomes its used rows with some room to grow.
 
 File → Export Excel Workbook… writes one back, with formulas as formulas. Commands, actions and agents' answers go out as their values, and so do formulas that ask what Excel can't, such as who verified a cell.
