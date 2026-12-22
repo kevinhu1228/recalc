@@ -43,6 +43,8 @@ In its current form, recalc gives you and your agents one shared grid. Every cel
 
 **Ask a hundred documents the same questions.** Put files down the side and questions across the top, then press Run. An agent answers every cell, and each answer links to the exact passage it came from. Click a cell to see the quote highlighted in the document. Mark the answers you've checked. Agents can't overwrite them after that. Export the result to Excel when you're done, or to share it.
 
+**Start from a spreadsheet you already have.** Open an `.xlsx` and it becomes a board with its formulas still working. Add a column of questions, then export it back to Excel with the answers, the formulas, and the source of each answer as a note.
+
 **Run a few agents at once without losing track.** Give each agent its own row and watch them all on one screen. Anything that needs you (a question, an error, a finished answer) lands in one list called **Needs You**. Or let the **Driver**, an agent that works the board for you, set things up from a prompt.
 
 **Keep your work on your computer.** There's no account, no server and no tracking. The only request recalc makes on its own is a once-a-day check for a new version, which you can turn off. A board is just a folder of files. The agents you connect send what they always send to their own providers. For private documents, you can [run the agents on a local model](docs/LOCAL.md).
@@ -54,6 +56,12 @@ In its current form, recalc gives you and your agents one shared grid. Every cel
 (1:22) Every kind of cell, an agent column on Haiku, review and Needs You, the Driver, sheets and sharing.
 
 https://github.com/user-attachments/assets/72b60b54-946b-4236-acd5-4850befe0b27
+
+### Starting from an Excel file
+
+(1:26) A list of twelve made-up vendors and their contracts: open the workbook, ask each contract how much notice it needs, subtract that from the renewal date with an ordinary formula, and send it back to Excel.
+
+https://github.com/user-attachments/assets/74f1f57b-206c-499a-b4eb-5746f81eeb25
 
 ### Contract review
 
