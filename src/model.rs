@@ -657,7 +657,8 @@ impl AnswerType {
         let mut f = Format::default();
         match self.kind {
             AnswerKind::Date => f.num = Some(NumFormat::Date),
-            AnswerKind::Number => f.num = Some(NumFormat::Number),
+            // As answered: 60 days, not 60.00.
+            AnswerKind::Number => f.align = Some(Align::Right),
             AnswerKind::Currency => f.num = Some(NumFormat::Currency),
             AnswerKind::YesNo | AnswerKind::Choice => f.align = Some(Align::Center),
             AnswerKind::Text | AnswerKind::Quote | AnswerKind::Pattern | AnswerKind::Json => {
@@ -1165,6 +1166,12 @@ pub fn range_cells_on(from: &str, to: &str, host: Option<&str>) -> Option<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_answer_shows_as_answered() {
+        let look = AnswerType::new(AnswerKind::Number, &[]).format().unwrap();
+        assert_eq!((look.num, look.align), (None, Some(Align::Right)));
+    }
 
     #[test]
     fn names_on_other_sheets_follow_excel() {
