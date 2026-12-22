@@ -5511,6 +5511,38 @@ async fn undo_does_not_carry_a_sign_off_to_another_answer() {
 }
 
 /// A range typed without braces moves exactly as one with them.
+/// A share of a total and a times table: `B$9` holds its row, `$A2` its column.
+#[tokio::test]
+async fn half_anchored_cells_fill_and_follow_rows() {
+    let (_d, mut e) = engine();
+    for (n, v) in [
+        ("B2", "10"),
+        ("B3", "30"),
+        ("B4", "=SUM(B2:B3)"),
+        ("C2", "=B2/B$4"),
+        ("F1", "2"),
+        ("G1", "3"),
+        ("E2", "5"),
+        ("E3", "7"),
+        ("F2", "=$E2*F$1"),
+    ] {
+        e.set(n, v, Actor::Human).unwrap();
+    }
+    e.fill("C2", "C3", Fill::Down, Actor::Human).unwrap();
+    e.fill("F2", "G2", Fill::Right, Actor::Human).unwrap();
+    e.fill("F2", "G3", Fill::Down, Actor::Human).unwrap();
+    let get = |e: &Engine, n: &str| {
+        e.cell(n)
+            .map(|c| (c.source.clone().unwrap_or_default(), c.value.clone()))
+            .unwrap()
+    };
+    assert_eq!(get(&e, "C3"), ("=B3/B$4".into(), "0.75".into()));
+    assert_eq!(get(&e, "G3"), ("=$E3*G$1".into(), "21".into()));
+    e.insert(None, Axis::Rows, 1, 1, Actor::Human).unwrap();
+    assert_eq!(get(&e, "C4"), ("=B4/B$5".into(), "0.75".into()));
+    assert_eq!(get(&e, "G4"), ("=$E4*G$2".into(), "21".into()));
+}
+
 #[test]
 fn bare_ranges_move_like_braced_ones() {
     let bodies = [

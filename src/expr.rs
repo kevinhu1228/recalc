@@ -1081,6 +1081,15 @@ fn cell_at(src: &str, i: usize) -> Option<usize> {
     A1Ref::parse(&src[i..end]).map(|_| end)
 }
 
+/// Whether `B$9` starts at `i`: a cell whose first `$` is before its row.
+fn row_held(src: &str, i: usize) -> bool {
+    src[i..].starts_with(|c: char| c.is_ascii_alphabetic())
+        && cell_at(src, i).is_some_and(|end| {
+            let word = &src[i..end];
+            word.contains('$') && !word.contains('!')
+        })
+}
+
 /// The range written at `i` without braces, and where it ends. None when
 /// there isn't one.
 fn range_at(src: &str, i: usize) -> Option<Result<(Range, usize), String>> {
@@ -1207,7 +1216,8 @@ fn next_tok(src: &str, i: usize) -> Result<(Option<Tok>, usize), String> {
             let (range, end) = range_at(src, i).expect("just looked")?;
             (Some(Tok::Range(range)), end)
         }
-        '$' => {
+        // `$B$9`, `$B9`, and `B$9` with only its row held.
+        _ if c == '$' || row_held(src, i) => {
             let end = cell_at(src, i).ok_or("$ isn't expected there")?;
             let name =
                 ref_name(&src[i..end]).ok_or_else(|| format!("bad reference {}", &src[i..end]))?;
@@ -1765,6 +1775,36 @@ mod tests {
         assert!(err.contains(".code") && err.contains(".mark"), "{err}");
     }
 
+    /// Every way of anchoring, in every place a cell can stand.
+    #[test]
+    fn a_cell_reads_the_same_however_it_is_anchored() {
+        let cells = [("B2", "10"), ("B9", "40")];
+        for (b2, b9) in [
+            ("B2", "B$9"),
+            ("B$2", "$B9"),
+            ("$B2", "$B$9"),
+            ("$B$2", "B9"),
+            ("B$2", "B$9"),
+        ] {
+            for (src, want) in [
+                (format!("{b2}/{b9}"), "0.25"),
+                (format!("{b9}+1"), "41"),
+                (format!("-{b9}"), "-40"),
+                (format!("{b9}%"), "0.4"),
+                (format!("{b9}^2"), "1600"),
+                (format!("({b2}*{b9})"), "400"),
+                (format!("IF({b9}>{b2},{b9},0)"), "40"),
+                (format!("SUM({b2},{b9},1)"), "51"),
+                (format!("{b9}&\"x\""), "40x"),
+                (format!("\"x\"&{b9}"), "x40"),
+                (format!("{b2}={b9}"), "false"),
+            ] {
+                assert_eq!(ev(&src, &cells).as_deref(), Ok(want), "{src}");
+            }
+        }
+        assert!(ev("B$", &cells).is_err() && ev("B$9$", &cells).is_err());
+    }
+
     #[test]
     fn arithmetic_and_precedence() {
         assert_eq!(ev("2 + 3 * 4", &[]).unwrap(), "14");
@@ -2256,6 +2296,7 @@ mod tests {
                 "count({A1:A3}) != avg({A1, B2, rate})",
                 "COUNTA(A1:A3)<>AVERAGE(A1,B2,'Named cells'!$B$2)",
             ),
+            ("B2/B$9", "B2/B$9"),
             ("match('x', {A1:A9})", "MATCH(\"x\",A1:A9,0)"),
             ("match(sum(1, 2), A1:A9, 1)", "MATCH(SUM(1,2),A1:A9,1)"),
             ("{Sheet1!A1} & Notes!$A$2 & {'My N'!A2:B3.x}", ""),
