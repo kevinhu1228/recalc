@@ -113,7 +113,7 @@ pub async fn run(
             }
             "control_request" => {
                 let waited = Instant::now();
-                let response = answer(&event, &on_event, &mut cancel, &mut trusted).await;
+                let response = answer(&event, cwd, &on_event, &mut cancel, &mut trusted).await;
                 deadline += waited.elapsed();
                 let Some(response) = response else {
                     exec::end_group(&mut child, pgid).await;
@@ -403,9 +403,11 @@ fn first_line(s: &str) -> String {
 
 /// Turns a `control_request` into questions and the answers into a
 /// `control_response`; None if the run was stopped while waiting. `trusted`
-/// holds the tools the person allowed for the rest of the run.
+/// holds the tools the person allowed for the rest of the run; `dir` is where
+/// the run started.
 async fn answer(
     event: &Value,
+    dir: &Path,
     on_event: &impl Fn(Event),
     cancel: &mut oneshot::Receiver<()>,
     trusted: &mut std::collections::HashSet<String>,
@@ -450,6 +452,11 @@ async fn answer(
         let mut updated = input.clone();
         updated["answers"] = Value::Object(answers);
         json!({"behavior": "allow", "updatedInput": updated})
+    } else if let Some(path) = missing(tool, input) {
+        // A mistyped path is nothing to ask a person about.
+        json!({"behavior": "deny", "message": format!(
+            "{path} doesn't exist. This run's folder is {}.", dir.display()
+        )})
     } else if trusted.contains(tool) {
         json!({"behavior": "allow", "updatedInput": input})
     } else {
@@ -485,6 +492,19 @@ async fn answer(
     Some(json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": id, "response": decided,
     }}))
+}
+
+/// The path a read or search names, if it's a whole path with nothing there.
+/// None when that can't be told (no access, a relative path, `~`).
+fn missing<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    let path = match tool {
+        "Read" => &input["file_path"],
+        "Grep" | "Glob" => &input["path"],
+        _ => return None,
+    }
+    .as_str()?;
+    let p = Path::new(path);
+    (p.is_absolute() && matches!(p.try_exists(), Ok(false))).then_some(path)
 }
 
 /// Asks the person one question and waits. A dropped reply is a refusal;
@@ -618,6 +638,65 @@ mod tests {
             sent[2]["response"]["response"]["updatedInput"]["command"],
             "mkdir probe-dir-2"
         );
+    }
+
+    #[tokio::test]
+    async fn a_read_of_a_path_that_isnt_there_is_refused_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("here.txt"), "x").unwrap();
+        let there = |name: &str| dir.path().join(name).display().to_string();
+        for (tool, input, asks) in [
+            (
+                "Grep",
+                json!({"pattern": "x", "path": there("nope/emails")}),
+                false,
+            ),
+            ("Read", json!({"file_path": there("nope.txt")}), false),
+            (
+                "Glob",
+                json!({"pattern": "*", "path": there("nope")}),
+                false,
+            ),
+            ("Read", json!({"file_path": there("here.txt")}), true),
+            ("Read", json!({"file_path": "nope.txt"}), true),
+            ("Grep", json!({"pattern": "x"}), true),
+            ("Write", json!({"file_path": there("nope.txt")}), true),
+            ("Bash", json!({"command": "cat nope.txt"}), true),
+        ] {
+            let asked = Mutex::new(false);
+            let event = json!({"request_id": "1", "request": {
+                "subtype": "can_use_tool", "tool_name": tool, "input": input,
+            }});
+            let on_event = |e| {
+                if let Event::Ask(ask) = e {
+                    *asked.lock().unwrap() = true;
+                    let _ = ask.reply.send(Answer::Option(0));
+                }
+            };
+            let (_stop, mut cancel) = oneshot::channel();
+            let got = answer(
+                &event,
+                dir.path(),
+                &on_event,
+                &mut cancel,
+                &mut Default::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(*asked.lock().unwrap(), asks, "{tool} {input}");
+            let response = &got["response"]["response"];
+            assert_eq!(response["behavior"], if asks { "allow" } else { "deny" });
+            if !asks {
+                let message = response["message"].as_str().unwrap();
+                assert!(
+                    message.ends_with(&format!(
+                        "doesn't exist. This run's folder is {}.",
+                        dir.path().display()
+                    )),
+                    "{message}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
