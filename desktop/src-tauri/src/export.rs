@@ -8,6 +8,7 @@ use recalc::model::{
     cell_coord, Align, Cell, CellKind, CellState, Fill, Format, MarkKind, NumFormat,
 };
 use rust_xlsxwriter::{Color, Format as XFormat, FormatAlign, Formula, Note, Workbook, Worksheet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The fills as the light theme paints them.
@@ -219,6 +220,10 @@ fn note_for(cell: &Cell) -> Option<String> {
     }
 }
 
+/// A column nobody has sized is 140 pixels in the grid; Excel's own default
+/// is too narrow for a date.
+const USUAL: f64 = 20.0;
+
 /// Column widths in characters from the layout's pixel widths, roughly.
 fn widths(layout: &str) -> Vec<(u16, f64)> {
     let v: serde_json::Value = serde_json::from_str(layout).unwrap_or_default();
@@ -298,7 +303,20 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
             })
             .collect();
         cells.sort_by_key(|(r, c, _)| (*r, *c));
+        let layout = layout.to_string();
+        let set = widths(&layout);
+        let (rows, cols) = frozen(&layout);
+        let mut wide: BTreeMap<u16, f64> = cells.iter().map(|(_, c, _)| (*c, USUAL)).collect();
+        wide.extend(set);
         for (row, col, cell) in cells {
+            // A question heads its column on several lines, as in the grid.
+            let mut head = None;
+            if row == 0 && rows > 0 && cell.value.chars().count() as f64 > wide[&col] {
+                let mut c = cell.clone();
+                c.format.get_or_insert_default().wrap = true;
+                head = Some(c);
+            }
+            let cell = head.as_ref().unwrap_or(cell);
             put(sheet, (row, col), cell, &names(None))?;
             if let Some(text) = note_for(cell) {
                 let note = Note::new(text).set_author("recalc");
@@ -307,11 +325,9 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
             }
         }
-        let layout = layout.to_string();
-        for (col, w) in widths(&layout) {
+        for (col, w) in wide {
             sheet.set_column_width(col, w).map_err(|e| e.to_string())?;
         }
-        let (rows, cols) = frozen(&layout);
         if rows > 0 || cols > 0 {
             sheet
                 .set_freeze_panes(rows, cols)
@@ -593,5 +609,43 @@ mod tests {
         }
         assert_eq!(cell("Notes!A1").source.as_deref(), Some("=A2&\"!\""));
         assert_eq!(back.sheets().first, "My board");
+    }
+
+    fn part(xlsx: &Path, name: &str) -> String {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(xlsx).unwrap()).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn columns_nobody_sized_are_as_wide_as_in_the_grid_and_a_long_header_wraps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open(dir.path()).unwrap();
+        for (n, v) in [
+            ("A1", "Vendor"),
+            ("A2", "x"),
+            ("B1", "How many days before the renewal date?"),
+            ("B2", "60"),
+            ("C2", "2026-12-30"),
+        ] {
+            e.set(n, v, Actor::Human).unwrap();
+        }
+        let out = dir.path().join("out.xlsx");
+        write(&e, r#"{"widths":{"1":280},"frozenRows":1}"#, &out).unwrap();
+        let sheet = part(&out, "xl/worksheets/sheet1.xml");
+        let width = |c: u16| {
+            let col = format!("<col min=\"{c}\"");
+            let at = sheet
+                .find(&col)
+                .unwrap_or_else(|| panic!("no column {c}: {sheet}"));
+            let w = &sheet[at..][sheet[at..].find("width=\"").unwrap() + 7..];
+            w[..w.find('"').unwrap()].parse::<f64>().unwrap()
+        };
+        assert!(
+            width(1) > 35.0 && (20.0..22.0).contains(&width(2)),
+            "{sheet}"
+        );
+        assert!(part(&out, "xl/styles.xml").contains("wrapText=\"1\""));
     }
 }
