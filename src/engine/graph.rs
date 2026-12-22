@@ -50,6 +50,22 @@ impl Engine {
     /// Mark everything downstream of `roots` dirty and recompute it in
     /// topological order, roots included.
     pub(super) fn recompute(&mut self, roots: Vec<String>) -> Result<()> {
+        let (order, looped) = self.wave(roots);
+        for name in &looped {
+            if let Some(cell) = self.cells.get_mut(name) {
+                cell.state = CellState::Error("cycle".into());
+                self.store.set_state(cell)?;
+                self.touched.insert(name.clone());
+            }
+        }
+        for name in order {
+            self.recompute_cell(&name)?;
+        }
+        Ok(())
+    }
+
+    /// The cells `roots` reach, each after what it reads, and those in a cycle.
+    pub(super) fn wave(&self, roots: Vec<String>) -> (Vec<String>, Vec<String>) {
         // Dirty closure.
         let mut dirty: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -98,20 +114,16 @@ impl Engine {
             }
             order.push(n);
         }
-        if order.len() < dirty.len() {
-            for name in dirty.iter().filter(|n| !order.contains(n)) {
-                if let Some(cell) = self.cells.get_mut(name) {
-                    cell.state = CellState::Error("cycle".into());
-                    self.store.set_state(cell)?;
-                    self.touched.insert(name.clone());
-                }
-            }
+        if order.len() == dirty.len() {
+            return (order, Vec::new());
         }
-
-        for name in order {
-            self.recompute_cell(&name)?;
-        }
-        Ok(())
+        let placed: HashSet<&String> = order.iter().collect();
+        let looped = dirty
+            .iter()
+            .filter(|n| !placed.contains(n))
+            .cloned()
+            .collect();
+        (order, looped)
     }
 
     /// What a formula reads for `dep`: a cell's value, or with a suffix
@@ -176,43 +188,17 @@ impl Engine {
             CellKind::Expr => {
                 // Never panic on a cell read halfway through another writer's
                 // change; its next write settles it.
-                let Some(source) = cell.source.clone() else {
+                let Some(cell) = self.worked_out(name) else {
                     return Ok(());
                 };
-                let (result, read) = self.eval_formula(name, &source);
-                // A number it needs isn't in yet: wait for it, rather than
-                // compute from a blank (see `expr::PENDING`).
-                let held =
-                    matches!(&result, Err(e) if e == expr::WAITING).then_some(CellState::Stale);
-                match (result, held) {
-                    (Ok(value), None) => {
-                        let mut cell = self.cells[name].clone();
-                        cell.value = value;
-                        cell.deps = read;
-                        cell.state = CellState::Ok;
-                        cell.provenance = Provenance::now(Actor::Engine);
-                        self.store.update(&cell)?;
-                        self.put(cell);
-                        Ok(())
-                    }
-                    (result, held) => {
-                        // Keep the last good value, and add what this eval read before it
-                        // failed, or the input it failed on could never wake it again.
-                        let mut cell = self.cells[name].clone();
-                        for dep in read {
-                            if !cell.deps.contains(&dep) {
-                                cell.deps.push(dep);
-                            }
-                        }
-                        cell.state = held
-                            .unwrap_or_else(|| CellState::Error(result.err().unwrap_or_default()));
-                        cell.provenance = Provenance::now(Actor::Engine);
-                        self.store.set_state(&cell)?;
-                        // `put`, so the dependents index learns the new inputs.
-                        self.put(cell);
-                        Ok(())
-                    }
+                if cell.state == CellState::Ok {
+                    self.store.update(&cell)?;
+                } else {
+                    self.store.set_state(&cell)?;
                 }
+                // `put`, so the dependents index learns the new inputs.
+                self.put(cell);
+                Ok(())
             }
             CellKind::Command => {
                 if !self.active {
@@ -295,6 +281,38 @@ impl Engine {
             })
         });
         (result, read.into_inner().1)
+    }
+
+    /// Formula cell `name` with its value worked out now, or its last one and
+    /// why it has no other.
+    pub(super) fn worked_out(&self, name: &str) -> Option<Cell> {
+        let mut cell = self.cells.get(name)?.clone();
+        let (result, read) = self.eval_formula(name, cell.source.as_deref()?);
+        match result {
+            Ok(value) => {
+                cell.value = value;
+                cell.deps = read;
+                cell.state = CellState::Ok;
+            }
+            Err(e) => {
+                // Add what this eval read before it failed, or the input it
+                // failed on could never wake it again.
+                for dep in read {
+                    if !cell.deps.contains(&dep) {
+                        cell.deps.push(dep);
+                    }
+                }
+                // A number it needs isn't in yet: wait for it, rather than
+                // compute from a blank (see `expr::PENDING`).
+                cell.state = if e == expr::WAITING {
+                    CellState::Stale
+                } else {
+                    CellState::Error(e)
+                };
+            }
+        }
+        cell.provenance = Provenance::now(Actor::Engine);
+        Some(cell)
     }
 
     /// Bring formulas that read today's date up to date when the day has

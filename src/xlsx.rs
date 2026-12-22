@@ -163,15 +163,15 @@ pub fn import(engine: &mut Engine, path: &Path, by: Actor) -> Result<Report> {
         .collect();
     report.formulas = formulas.len();
     report.cells = values.len() + formulas.len();
-    engine.fill_board(values, formulas, by.clone())?;
-    for s in &sheets {
-        for ((row, col), look) in &s.looks {
-            let cell = on_sheet(s.on.as_deref(), &a1_name(col + 1, row + 1));
-            if engine.cell(&cell).is_some() {
-                engine.set_format(&cell, Some(look.clone()))?;
-            }
-        }
-    }
+    let looks: HashMap<String, Format> = sheets
+        .iter()
+        .flat_map(|s| s.looks.iter().map(move |(at, look)| (s, at, look)))
+        .map(|(s, (row, col), look)| {
+            let name = on_sheet(s.on.as_deref(), &a1_name(col + 1, row + 1));
+            (name, look.clone())
+        })
+        .collect();
+    engine.fill_board(values, formulas, &looks, by.clone())?;
     engine.set_layout(&layout(&sheets, &view).to_string())?;
     note_kept(engine, &report, by)?;
     Ok(report)
@@ -910,16 +910,16 @@ fn note_kept(engine: &mut Engine, report: &Report, by: Actor) -> Result<()> {
     for (i, k) in report.kept.iter().enumerate() {
         row(i + 1, [&k.cell, &k.formula, &k.value, &k.why]);
     }
+    let bold = Format {
+        bold: true,
+        ..Format::default()
+    };
+    let heads = (1..=4)
+        .map(|c| (on_sheet(Some(&notes), &a1_name(c, 1)), bold.clone()))
+        .collect();
     engine
-        .fill_board(cells, Vec::new(), by)
+        .fill_board(cells, Vec::new(), &heads, by)
         .context("writing the import notes")?;
-    for c in 1..=4 {
-        let bold = Format {
-            bold: true,
-            ..Format::default()
-        };
-        engine.set_format(&on_sheet(Some(&notes), &a1_name(c, 1)), Some(bold))?;
-    }
     let mut layout: serde_json::Value = serde_json::from_str(&engine.layout()?)?;
     layout["sheets"][&notes] = serde_json::json!({"widths": {"1": 90, "2": 320, "3": 150, "4": 380}, "frozenRows": 1, "frozenCols": 0});
     engine.set_layout(&layout.to_string())

@@ -946,6 +946,42 @@ impl Store {
         each(cells, |(c, before)| self.put_over(c, *before))
     }
 
+    /// Write cells no file has yet, one thread for each folder: they wait on
+    /// the disk, not on each other. Written in place, since nobody can be
+    /// reading a file that isn't there yet.
+    pub fn write_new(&self, cells: &[&Cell]) -> Result<()> {
+        for cell in cells {
+            check_name(&cell.name)?;
+            self.ensure_sheet_of(&cell.name)?;
+        }
+        let at = Provenance::now(Actor::Engine).at;
+        type Part<'a> = &'a (dyn Fn(&Cell) -> Result<()> + Sync);
+        let parts: [Part; 4] = [
+            // A formula that has never had a value has no value file.
+            &|c| match c.value.is_empty() && c.source.is_some() && c.state != CellState::Ok {
+                true => Ok(()),
+                false => write_plain(&self.value_path(&c.name), &c.value),
+            },
+            &|c| match &c.source {
+                Some(src) => write_plain(&self.def_path(&c.name), src),
+                None => Ok(()),
+            },
+            &|c| write_plain(&self.meta_path(&c.name), &toml::to_string(&Meta::of(c))?),
+            &|c| {
+                if c.value.is_empty() {
+                    return Ok(());
+                }
+                fs::write(self.history_path(&c.name), history_line(at, &c.value))
+                    .map_err(Into::into)
+            },
+        ];
+        std::thread::scope(|s| {
+            let each = parts.map(|part| s.spawn(move || cells.iter().try_for_each(|c| part(c))));
+            each.into_iter()
+                .try_for_each(|t| t.join().expect("a write doesn't panic"))
+        })
+    }
+
     fn put_over(&self, cell: &Cell, before: Option<&Cell>) -> Result<()> {
         let name = &cell.name;
         check_name(name)?;
@@ -1014,11 +1050,7 @@ impl Store {
         }
         self.ensure_sheet_of(name)?;
         let path = self.history_path(name);
-        let escaped = value
-            .replace('\\', r"\\")
-            .replace('\n', r"\n")
-            .replace('\t', r"\t");
-        let line = format!("{}\t{escaped}\n", Provenance::now(Actor::Engine).at);
+        let line = history_line(Provenance::now(Actor::Engine).at, value);
         use std::io::Write;
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -1117,6 +1149,14 @@ fn claimed_dirs() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf
     CLAIMED.get_or_init(Default::default)
 }
 
+fn history_line(at: u64, value: &str) -> String {
+    let escaped = value
+        .replace('\\', r"\\")
+        .replace('\n', r"\n")
+        .replace('\t', r"\t");
+    format!("{at}\t{escaped}\n")
+}
+
 /// Inverse of the history-line escaping. A replace chain would mangle a
 /// literal backslash followed by `n`.
 fn unescape(s: &str) -> String {
@@ -1171,6 +1211,10 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
         return Ok(());
     }
     write_atomic(path, contents.trim_end())
+}
+
+fn write_plain(path: &Path, contents: &str) -> Result<()> {
+    fs::write(path, format!("{contents}\n")).with_context(|| format!("writing {}", path.display()))
 }
 
 pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {

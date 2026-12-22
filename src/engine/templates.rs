@@ -151,17 +151,67 @@ impl Engine {
         out
     }
 
-    /// Write a whole board's cells at once: values as they are, whatever they
-    /// start with, then formulas over them.
+    /// Fill places that hold nothing yet, all at once: values as they are,
+    /// whatever they start with, formulas over them, and how each looks. Each
+    /// file is written once, when everything is worked out.
     pub fn fill_board(
         &mut self,
         values: Vec<(String, String)>,
         formulas: Vec<(String, String)>,
+        looks: &HashMap<String, Format>,
         by: Actor,
     ) -> Result<()> {
-        self.write_literals(values, by.clone())?;
-        self.write_block(formulas, by)?;
-        Ok(())
+        let names: Vec<String> = values
+            .iter()
+            .chain(&formulas)
+            .map(|(n, _)| n.clone())
+            .collect();
+        if let Some(taken) = names.iter().find(|n| self.cells.contains_key(*n)) {
+            bail!("{taken} already has something in it");
+        }
+        let fresh = |e: &Engine, name: &str| -> Result<Cell> {
+            crate::store::check_name(name)?;
+            e.check_case(name)?;
+            let mut cell = Cell::new(name);
+            cell.format = looks.get(name).filter(|f| !f.is_plain()).cloned();
+            cell.provenance = Provenance::now(by.clone());
+            Ok(cell)
+        };
+        for (name, value) in values {
+            let mut cell = fresh(self, &name)?;
+            cell.value = value;
+            self.put(cell);
+        }
+        let mut roots = Vec::with_capacity(formulas.len());
+        for (name, source) in formulas {
+            let mut cell = fresh(self, &name)?;
+            cell.kind = CellKind::of_source(&source);
+            if cell.kind != CellKind::Expr {
+                bail!("{name}: {source:?} isn't a formula");
+            }
+            cell.deps = parse_deps(cell.kind, def_body(&source), &|d| {
+                self.qualify(d, Some(&name))
+            })
+            .0;
+            cell.source = Some(source);
+            cell.state = CellState::Stale;
+            cell.def_by = Some(by.clone());
+            self.put(cell);
+            roots.push(name);
+        }
+        let (order, looped) = self.wave(roots);
+        for name in looped {
+            if let Some(cell) = self.cells.get_mut(&name) {
+                cell.state = CellState::Error("cycle".into());
+            }
+        }
+        for name in order {
+            if let Some(cell) = self.worked_out(&name) {
+                self.put(cell);
+            }
+        }
+        let cells: Vec<&Cell> = names.iter().filter_map(|n| self.cells.get(n)).collect();
+        self.store.write_new(&cells)
     }
 
     /// Import CSV with its top-left field at `at`, every field as a literal.

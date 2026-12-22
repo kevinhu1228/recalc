@@ -367,6 +367,8 @@ fn open_workbook(
     let filled = Board::open(&into).and_then(|mut next| {
         let report = recalc::xlsx::import(&mut next.engine, path, Actor::Human)
             .map_err(|e| format!("{e:#}"))?;
+        // Watch from here: what was just written isn't news.
+        next.watch = next.engine.watch().map_err(|e| e.to_string())?;
         Ok((next, report))
     });
     let (mut next, report) = match filled {
