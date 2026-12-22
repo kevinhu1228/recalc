@@ -1614,6 +1614,7 @@ mod tests {
             "claude-2.1.314",
             "claude-2.1.319",
             "claude-2.1.354",
+            "claude-2.1.355",
         ] {
             let ok = parse_output(&fixture(&format!("{v}/ok.json"))).unwrap();
             assert_eq!(ok.text, "pong", "{v}");
