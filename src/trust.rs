@@ -97,8 +97,19 @@ pub fn add(path: &Path) {
     }
 }
 
+/// Held while the record is read, changed and saved: the window, the command
+/// line and agents' servers each do, and one would undo another's. Without
+/// the lock the change is made anyway.
+fn lock(file: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(file.parent()?);
+    let lock = std::fs::File::create(file.with_extension("lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
 fn add_in(file: &Path, path: &Path) {
     let Some(entry) = Entry::of(path) else { return };
+    let _alone = lock(file);
     let mut record = Record::load(file);
     if !record.boards.contains(&entry) {
         record.add(entry);
@@ -111,6 +122,7 @@ pub fn forget(path: &Path) {
     let (Some(file), Some(entry)) = (FILE.get(), Entry::of(path)) else {
         return;
     };
+    let _alone = lock(file);
     let mut record = Record::load(file);
     record.boards.retain(|e| e.path != entry.path);
     record.save(file);
@@ -125,6 +137,7 @@ pub fn seed(boards: impl FnOnce() -> Vec<PathBuf>) {
 }
 
 fn seed_in(file: &Path, boards: impl FnOnce() -> Vec<PathBuf>) {
+    let _alone = lock(file);
     let mut record = Record::load(file);
     if record.seeded {
         return;
@@ -159,6 +172,20 @@ mod tests {
             "nor where it went"
         );
         assert!(!known_in(&file, &dir.path().join("nowhere")));
+    }
+
+    #[test]
+    fn boards_made_at_once_are_all_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("boards.json");
+        let boards: Vec<PathBuf> = (0..24).map(|i| dir.path().join(format!("b{i}"))).collect();
+        std::thread::scope(|s| {
+            for b in &boards {
+                std::fs::create_dir(b).unwrap();
+                s.spawn(|| add_in(&file, b));
+            }
+        });
+        assert!(boards.iter().all(|b| known_in(&file, b)));
     }
 
     #[test]
