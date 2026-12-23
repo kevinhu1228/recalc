@@ -56,6 +56,18 @@
   --fill-purple: #ebe3fb;
   --fill-gray: #ececef;
 
+  /* Chart series, in an order checked for color blindness on --canvas; the
+     Excel export writes the same (desktop/src-tauri/src/export.rs). */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
+  --chart-other: #a9abb3;
+
   --term-bg: #f4f4f4;
   --shadow-pop: 0 3px 12px rgba(0, 0, 0, 0.09), 0 0 0 1px rgba(0, 0, 0, 0.05);
   --shadow-modal: 0 9px 48px rgba(0, 0, 0, 0.08), 0 6px 24px rgba(0, 0, 0, 0.1), 0 1px 1px rgba(0, 0, 0, 0.04);
@@ -119,6 +131,16 @@
     --fill-red: #472326;
     --fill-purple: #33274a;
     --fill-gray: #2c2f36;
+
+    --chart-1: #338ced;
+    --chart-2: #e76624;
+    --chart-3: #00a888;
+    --chart-4: #d28e05;
+    --chart-5: #e24d8b;
+    --chart-6: #0aac23;
+    --chart-7: #9887ef;
+    --chart-8: #eb6263;
+    --chart-other: #6f727c;
 
     --term-bg: #141516;
     --shadow-pop: 0 4px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -995,6 +1017,293 @@ body.wrap .cell .val {
   border: 1.5px solid var(--canvas);
   cursor: crosshair;
   z-index: 6;
+}
+
+/* ---- charts over the grid ---- */
+
+.chart {
+  position: absolute;
+  /* Over the cells, under the frozen rows and columns. */
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0 12px 8px;
+  overflow: hidden;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  color: var(--text);
+  font-size: 11px;
+  cursor: default;
+  user-select: none;
+}
+.chart.pinned {
+  z-index: 3;
+}
+.chart.selected {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+.chart.moving,
+.chart.resizing {
+  z-index: 4;
+  opacity: 0.85;
+  box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-pop);
+}
+.chart.moving {
+  cursor: grabbing;
+}
+.chart-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+}
+.chart-head[hidden] {
+  display: block;
+  height: 10px;
+}
+.chart-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-title.empty {
+  color: var(--text-3);
+  font-weight: 400;
+  cursor: text;
+}
+.chart-title-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  margin-left: -6px;
+  border: 1px solid var(--accent-line);
+  border-radius: 4px;
+  outline: none;
+  background: var(--canvas);
+  color: var(--text);
+  font: 600 12.5px var(--ui);
+}
+.chart-kinds {
+  flex: none;
+  display: flex;
+  gap: 1px;
+  margin-right: -6px;
+}
+.chart-kinds button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-2);
+}
+.chart-kinds button:hover {
+  background: var(--surface-2);
+}
+.chart-kinds button.on {
+  background: var(--accent-soft);
+  color: var(--accent-line);
+}
+.chart-plot {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.chart-plot svg {
+  display: block;
+  flex: none;
+}
+.chart-why {
+  margin: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+.chart-grid,
+.chart-axis,
+.chart-cross {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.chart-axis {
+  stroke: var(--border);
+}
+.chart-cross {
+  stroke: var(--text-3);
+}
+.chart-tick,
+.chart-name,
+.chart-value {
+  fill: var(--text-2);
+  font-size: 11px;
+}
+.chart-tick {
+  font-variant-numeric: tabular-nums;
+}
+.chart-value {
+  fill: var(--text);
+}
+.chart-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.chart-dot {
+  stroke: var(--canvas);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.chart-slice {
+  stroke: var(--canvas);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.chart svg.reading .chart-bar:not(.on),
+.chart svg.reading .chart-slice:not(.on) {
+  opacity: 0.45;
+}
+.chart-legend {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 22px;
+  overflow: hidden;
+  color: var(--text-2);
+}
+.chart-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.chart-legend-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-key {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+.chart-key.line {
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+}
+.chart-note {
+  flex: none;
+  height: 18px;
+  overflow: hidden;
+  color: var(--text-3);
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-slices {
+  flex: 1;
+  min-width: 0;
+  padding-left: 14px;
+}
+.chart-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+.chart-row.on {
+  background: var(--surface-2);
+}
+.chart-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-row-value,
+.chart-row-share {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.chart-row-share {
+  width: 38px;
+  color: var(--text-2);
+}
+.chart-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+}
+.chart-grip::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--accent-line);
+  border-bottom: 2px solid var(--accent-line);
+  border-bottom-right-radius: 3px;
+}
+#chart-tip {
+  position: fixed;
+  z-index: 45;
+  max-width: 280px;
+  padding: 6px 9px;
+  background: var(--canvas);
+  border-radius: var(--r-control);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  pointer-events: none;
+}
+.chart-tip-label {
+  overflow: hidden;
+  margin-bottom: 2px;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 18px;
+}
+.chart-tip-key {
+  flex: none;
+  width: 10px;
+  height: 3px;
+  border-radius: 1px;
+}
+.chart-tip-value {
+  font-weight: 600;
+}
+.chart-tip-name {
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #hovercard {

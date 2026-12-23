@@ -5938,3 +5938,238 @@ async fn a_usage_limit_puts_the_whole_row_back_in_line() {
     assert_eq!(e.cells["B2"].value, "Yes");
     assert_eq!(e.cells["C2"].value, "60");
 }
+
+// ---- charts and the fill handle ----
+
+fn sheet_of(e: &mut Engine, at: &str, text: &str) {
+    e.paste_text(at, &text.replace('|', "\t"), Actor::Human)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_chart_follows_its_cells() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "Region|Sales\nNorth|10\nSouth|20");
+    e.set("D2", "= chart('column', 'Sales', A1:B3)", Actor::Human)
+        .unwrap();
+    assert_eq!(value(&e, "D2"), "column chart of A1:B3");
+    e.take_changed();
+    e.set("B3", "35", Actor::Human).unwrap();
+    assert!(e.take_changed().contains("D2"), "sent again, to redraw");
+    let c = e.chart("D2").unwrap();
+    assert_eq!(c.series[0].values, [Some(10.0), Some(35.0)]);
+    // Rows coming and going carry it and what it draws.
+    e.insert(None, Axis::Rows, 2, 1, Actor::Human).unwrap();
+    assert_eq!(
+        e.cells["D3"].source.as_deref(),
+        Some("= chart('column', 'Sales', A1:B4)")
+    );
+    // Not charts: another formula, a mention of one, one in error.
+    e.set("F1", "= sum(B1:B4)", Actor::Human).unwrap();
+    e.set("F2", "charts", Actor::Human).unwrap();
+    e.set("F3", "= chart('spider', 'x', A1:B3)", Actor::Human)
+        .unwrap();
+    assert!(["F1", "F2", "F3", "Z9"]
+        .iter()
+        .all(|n| e.chart(n).is_none()));
+    assert!(e.is_chart("F3") && !e.is_chart("F2"));
+}
+
+#[tokio::test]
+async fn a_chart_draws_another_sheet_and_facts_of_cells() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "Data!A1", "Month|Cost\nJan|1\nFeb|2");
+    e.set("B2", "= chart('line', '', Data!A1:B3)", Actor::Human)
+        .unwrap();
+    let c = e.chart("B2").unwrap();
+    assert_eq!(c.series[0].heading.as_deref(), Some("Data!B1"));
+    assert_eq!(c.series[0].values, [Some(1.0), Some(2.0)]);
+    // On that sheet, an unqualified range is its own.
+    e.set("Data!D2", "= chart('line', '', A1:B3)", Actor::Human)
+        .unwrap();
+    assert_eq!(e.chart("Data!D2").unwrap().series, c.series);
+    e.set("B9", "= chart('pie', '', {Data!A2:A3.by})", Actor::Human)
+        .unwrap();
+    let c = e.chart("B9").unwrap();
+    assert_eq!((c.labels.join(""), c.counted), ("human".into(), true));
+}
+
+#[tokio::test]
+async fn a_new_chart_finds_its_table_names_kind_and_place() {
+    let (_d, mut e) = engine();
+    sheet_of(
+        &mut e,
+        "A1",
+        "Vendor|Risk|Price\nAcme|High|10\nBolt|Low|20\nCrow|High|30",
+    );
+    let new = |e: &Engine, a: &str, b: &str| e.new_chart(a, b, None).unwrap();
+    // One cell: the whole table.
+    assert_eq!(
+        new(&e, "B2", "B2"),
+        ("E2".into(), "= chart(\"column\", \"Price\", A1:C4)".into())
+    );
+    // A column of numbers takes the names; a column of words is counted.
+    let priced = new(&e, "C1", "C40").1;
+    assert_eq!(priced, "= chart(\"column\", \"Price\", A1:A4, C1:C4)");
+    assert_eq!(
+        new(&e, "B1", "B4").1,
+        "= chart(\"column\", \"Risk\", B1:B4)"
+    );
+    // The next one goes below the last.
+    e.set("E2", &priced, Actor::Human).unwrap();
+    assert_eq!(e.chart("E2").unwrap().labels, ["Acme", "Bolt", "Crow"]);
+    assert_eq!(new(&e, "B1", "B4").0, "E15");
+    // On another sheet the formula means that sheet's cells.
+    sheet_of(&mut e, "Notes!A1", "2024|1\n2025|2\n2026|3");
+    assert_eq!(
+        new(&e, "Notes!A1", "Notes!B3"),
+        ("Notes!D2".into(), "= chart(\"line\", \"\", A1:B3)".into())
+    );
+    assert!(e.new_chart("J20", "K30", None).is_err(), "nothing there");
+}
+
+#[tokio::test]
+async fn a_chart_is_restyled_moved_and_sorted_past() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "n|v\nb|2\na|1\nc|3");
+    let src = "= chart(\"column\", \"v\", A1:B4)";
+    e.set("D2", src, Actor::Human).unwrap();
+    let was = e
+        .restyle_chart(
+            "D2",
+            &crate::expr::ChartChange {
+                kind: Some(crate::chart::Kind::Pie),
+                size: Some((3, 8)),
+                ..Default::default()
+            },
+            Actor::Human,
+        )
+        .unwrap();
+    assert_eq!(
+        e.content("D2").as_deref(),
+        Some("= chart(\"pie\", \"v\", A1:B4, 3, 8)")
+    );
+    e.restore(&[was], Actor::Human).unwrap();
+    assert_eq!(e.content("D2").as_deref(), Some(src));
+
+    e.move_chart("D2", "E5", Actor::Human).unwrap();
+    assert_eq!(e.content("E5").as_deref(), Some(src));
+    assert!(!e.is_chart("D2"));
+    assert!(e.move_chart("E5", "B2", Actor::Human).is_err(), "filled");
+    let was = e.move_chart("E5", "D2", Actor::Human).unwrap();
+    e.restore(&was, Actor::Human).unwrap();
+    assert!(e.is_chart("E5") && !e.is_chart("D2"));
+    e.move_chart("E5", "D2", Actor::Human).unwrap();
+
+    // Sorting the rows beside it leaves it be, and what it draws re-sorts.
+    let moves = e.sort_rows(None, 1, 2, 4, false, Actor::Human).unwrap();
+    assert!(e.is_chart("D2"));
+    assert_eq!(e.chart("D2").unwrap().labels, ["a", "b", "c"]);
+    let back: Vec<(u32, u32)> = moves.iter().map(|&(a, b)| (b, a)).collect();
+    e.move_rows(None, &back, Actor::Human).unwrap();
+    assert!(e.is_chart("D2"));
+    assert_eq!(e.chart("D2").unwrap().labels, ["b", "a", "c"]);
+    // In a column of the table, it moves rather than be written over.
+    e.move_chart("D2", "D4", Actor::Human).unwrap();
+    e.set("D2", "x", Actor::Human).unwrap();
+    e.sort_rows(None, 1, 2, 4, true, Actor::Human).unwrap();
+    let kept = (2..=4).filter(|r| e.cells.contains_key(&format!("D{r}")));
+    assert_eq!(kept.count(), 2, "both cells are still there");
+}
+
+#[tokio::test]
+async fn charts_make_way_for_a_column() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "n|v\nb|2");
+    for at in ["C2", "D2", "C20"] {
+        e.set(at, "= chart('pie', '', A1:B2)", Actor::Human)
+            .unwrap();
+    }
+    let was = e.clear_of_charts(None, 3, Actor::Human).unwrap();
+    let there = |e: &Engine| -> Vec<bool> {
+        ["C2", "D2", "E2", "C20", "D20"]
+            .iter()
+            .map(|n| e.is_chart(n))
+            .collect()
+    };
+    assert_eq!(there(&e), [false, true, true, false, true]);
+    e.restore(&was, Actor::Human).unwrap();
+    assert_eq!(there(&e), [true, true, false, true, false]);
+    assert!(e.clear_of_charts(None, 9, Actor::Human).unwrap().is_empty());
+    // One that can't move stops the others from moving.
+    e.set("D20", "a note", Actor::Human).unwrap();
+    let e2 = e.clear_of_charts(None, 3, Actor::Human).unwrap_err();
+    assert!(e2.to_string().contains("C20 is in the way"), "{e2}");
+    assert_eq!(there(&e), [true, true, false, true, false]);
+}
+
+#[tokio::test]
+async fn dragging_the_handle_goes_on_with_a_pattern() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "1|Mon|x|7\n2|Tue|y|7");
+    e.set_format(
+        "A2",
+        Some(Format {
+            bold: true,
+            ..Format::default()
+        }),
+    )
+    .unwrap();
+    let was = e
+        .extend(("A1", "D2"), "D5", Fill::Down, false, Actor::Human)
+        .unwrap();
+    let col = |e: &Engine, c: &str| -> Vec<String> {
+        (1..=5).map(|r| value(e, &format!("{c}{r}"))).collect()
+    };
+    assert_eq!(col(&e, "A"), ["1", "2", "3", "4", "5"]);
+    assert_eq!(col(&e, "B"), ["Mon", "Tue", "Wed", "Thu", "Fri"]);
+    assert_eq!(col(&e, "C"), ["x", "y", "x", "y", "x"]);
+    assert!(e.cells["A4"].format.as_ref().is_some_and(|f| f.bold));
+    e.restore(&was, Actor::Human).unwrap();
+    assert_eq!(col(&e, "A"), ["1", "2", "", "", ""]);
+    // With the key held, it repeats instead.
+    e.extend(("A1", "A2"), "A4", Fill::Down, true, Actor::Human)
+        .unwrap();
+    assert_eq!(col(&e, "A"), ["1", "2", "1", "2", ""]);
+    // Across, on a sheet.
+    sheet_of(&mut e, "Notes!A1", "Jan|Feb");
+    e.extend(
+        ("Notes!A1", "Notes!B1"),
+        "Notes!D1",
+        Fill::Right,
+        false,
+        Actor::Human,
+    )
+    .unwrap();
+    assert_eq!(value(&e, "Notes!D1"), "Apr");
+}
+
+#[tokio::test]
+async fn dragging_formulas_shifts_each_from_its_own_source() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "1\n2\n3\n4\n5");
+    e.set("B1", "= {A1} * 10", Actor::Human).unwrap();
+    e.set("B2", "= {A2} * 100", Actor::Human).unwrap();
+    e.set("B4", "mine", Actor::Human).unwrap();
+    e.set_mark(
+        "B4",
+        Some(Mark {
+            kind: crate::model::MarkKind::Verified,
+            note: None,
+            by: Actor::Human,
+            at: 1,
+        }),
+    )
+    .unwrap();
+    let was = e
+        .extend(("B1", "B2"), "B5", Fill::Down, false, Actor::Human)
+        .unwrap();
+    assert_eq!(value(&e, "B3"), "30");
+    assert_eq!(value(&e, "B4"), "mine", "a verified cell stays");
+    assert_eq!(e.content("B5").as_deref(), Some("= {A5} * 10"));
+    assert_eq!(was.len(), 2);
+    // One formula, as it always was.
+    e.extend(("B1", "B1"), "B2", Fill::Down, false, Actor::Human)
+        .unwrap();
+    assert_eq!(e.content("B2").as_deref(), Some("= {A2} * 10"));
+}

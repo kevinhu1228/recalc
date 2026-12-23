@@ -67,12 +67,14 @@ impl Engine {
         if dest.is_empty() {
             return Ok(());
         }
+        let stay = self.sorted_past(sheet, &dest);
         self.restructure(
             sheet,
             Axis::Rows,
             by,
             |r| Some(*dest.get(&r).unwrap_or(&r)),
             |r, _| r,
+            &stay,
         )
         .map(|_| ())
     }
@@ -145,6 +147,91 @@ impl Engine {
         Ok(changed)
     }
 
+    /// Drag the fill handle: carry the selection `from`:`to` on to `end`, in
+    /// the direction `dir`. Each lane goes on with the pattern its cells start
+    /// (`series::continues`), unless `copy`; else they repeat, formulas and
+    /// prompts with their references shifted. A cell with no format takes its
+    /// source's. Returns undo pairs.
+    pub fn extend(
+        &mut self,
+        (from, to): (&str, &str),
+        end: &str,
+        dir: Fill,
+        copy: bool,
+        by: Actor,
+    ) -> Result<Vec<Was>> {
+        let (Some((sheet, c1, r1)), Some((s2, c2, r2)), Some((s3, ec, er))) =
+            (cell_coord(from), cell_coord(to), cell_coord(end))
+        else {
+            bail!("fill needs an A1 range");
+        };
+        if sheet != s2 || sheet != s3 {
+            bail!("fill needs both corners on one sheet");
+        }
+        let (cols, rows) = ((c1.min(c2), c1.max(c2)), (r1.min(r2), r1.max(r2)));
+        let (lanes, along, last) = match dir {
+            Fill::Down => (cols, rows, er),
+            Fill::Right => (rows, cols, ec),
+        };
+        let name_at = |lane: u32, i: u32| match dir {
+            Fill::Down => on_sheet(sheet, &a1_name(lane, i)),
+            Fill::Right => on_sheet(sheet, &a1_name(i, lane)),
+        };
+        // Read every source before writing: none of them is a target.
+        let mut writes: Vec<(String, String, Option<Format>)> = Vec::new();
+        for lane in lanes.0..=lanes.1 {
+            let sources: Vec<Option<&Cell>> = (along.0..=along.1)
+                .map(|i| self.cells.get(&name_at(lane, i)))
+                .collect();
+            let literals: Option<Vec<&str>> = sources
+                .iter()
+                .map(|c| c.filter(|c| c.source.is_none()).map(|c| c.value.as_str()))
+                .collect();
+            let next = literals
+                .filter(|_| !copy)
+                .and_then(|seen| series::continues(&seen));
+            for i in along.1 + 1..=last {
+                let past = (i - along.1) as usize;
+                let place = (past - 1) % sources.len();
+                let Some(source) = sources[place] else {
+                    continue; // a gap in what's repeated
+                };
+                let content = match (&next, &source.source) {
+                    (Some(next), _) => next(past),
+                    (None, None) => source.value.clone(),
+                    (None, Some(src)) => {
+                        let by = i64::from(i) - i64::from(along.0) - place as i64;
+                        match dir {
+                            Fill::Down => shift_refs(src, 0, by),
+                            Fill::Right => shift_refs(src, by, 0),
+                        }
+                    }
+                };
+                writes.push((name_at(lane, i), content, source.format.clone()));
+            }
+        }
+        let mut was: HashMap<String, Was> = writes
+            .iter()
+            .map(|(n, _, _)| (n.clone(), self.was(n)))
+            .collect();
+        let mut changed = Vec::new();
+        for (target, content, format) in writes {
+            let prev = self.content(&target).unwrap_or_default();
+            if prev == content || self.cells.get(&target).is_some_and(Cell::verified) {
+                continue;
+            }
+            // As in `fill`: a cell that can't take it doesn't stop the rest.
+            if self.set(&target, &content, by.clone()).is_ok() {
+                changed.extend(was.remove(&target));
+                let plain = self.cells.get(&target).is_some_and(|c| c.format.is_none());
+                if plain && format.is_some() {
+                    self.set_format(&target, format)?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     /// Insert `n` empty rows (or columns) before `at`. Cells move whole and
     /// every reference follows, ranges included. Nothing recomputes.
     pub fn insert(
@@ -170,6 +257,7 @@ impl Engine {
                     i
                 }
             },
+            &HashSet::new(),
         )
         .map(|_| ())
     }
@@ -218,6 +306,7 @@ impl Engine {
                     i - n
                 }
             },
+            &HashSet::new(),
         )
     }
 
@@ -301,7 +390,8 @@ impl Engine {
 
     /// `cell_map` sends an index to its new one (None = removed); `corner_map`
     /// does the same for a range corner, given whether it is the far edge (see
-    /// `remap_refs`). Refused while anything runs or has a live session, since
+    /// `remap_refs`). Cells in `stay` keep their
+    /// address. Refused while anything runs or has a live session, since
     /// a moved cell's result, or its session, would be left at the old address.
     pub(super) fn restructure(
         &mut self,
@@ -310,6 +400,7 @@ impl Engine {
         by: Actor,
         cell_map: impl Fn(u32) -> Option<u32>,
         corner_map: impl Fn(u32, bool) -> u32,
+        stay: &HashSet<String>,
     ) -> Result<Removed> {
         self.catch_up()?;
         if let Some(busy) = self
@@ -340,6 +431,7 @@ impl Engine {
         // Only this sheet's cells move.
         let map_name = |name: &str| -> Option<String> {
             match cell_coord(name) {
+                _ if stay.contains(name) => Some(name.to_string()),
                 Some((s, c, r)) if s == sheet => {
                     map_coord(c, r).map(|(c, r)| on_sheet(sheet, &a1_name(c, r)))
                 }

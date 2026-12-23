@@ -3,6 +3,8 @@
 // here; keyboard handling is in app.ts, since it depends on what has focus.
 
 import { a1Coord, a1Name, colLetters, rect } from "./a1.js";
+import { initCharts, MIN_SIZE, renderCharts, USUAL_SIZE } from "./chart.js";
+import type { ChartHandlers } from "./chart.js";
 import { defaultAlign, formatClasses, formatValue } from "./format.js";
 import { plainLine, renderProse } from "./prose.js";
 import { icon } from "./icons.js";
@@ -56,11 +58,12 @@ export interface Snooze {
   key: string;
 }
 
-export interface GridHandlers {
+export interface GridHandlers extends Pick<ChartHandlers, "restyle" | "move"> {
   /** A click landed on a cell (or header): select it, or extend to it. */
   select(name: string, end?: string | null): void;
-  /** The fill handle was dragged from the selection to `to`. */
-  fillTo(to: string): void;
+  /** The fill handle was dragged from the selection to `to`: go on with its
+   * pattern, or with `copy` repeat it. */
+  fillTo(to: string, copy: boolean): void;
   /** Double-click: edit the cell in place. */
   edit(name: string): void;
   /** While a definition is being edited, clicks pick references instead. */
@@ -287,6 +290,69 @@ export function initGrid(h: GridHandlers) {
   wrap.addEventListener("mouseleave", hideHover);
   document.addEventListener("mousemove", onMouseMove);
   document.addEventListener("mouseup", onMouseUp);
+  initCharts(
+    { select: h.select, edit: h.edit, contextMenu: h.contextMenu, commitOpenEdit: h.commitOpenEdit, restyle: h.restyle, move: h.move },
+    { box: chartBox, corner: chartCorner, sized: chartSized },
+  );
+}
+
+// ---- where charts go ----
+
+/** The box of a chart with its corner in `name`. In a row that's filtered out,
+ * it stands at the next one shown. */
+function chartBox(name: string, [cols, rows]: [number, number]) {
+  const [col, row] = a1Coord(name)!;
+  const at = rowY(row) === null ? (visibleRows.find((r) => r > row) ?? visibleRows[0] ?? 1) : row;
+  const { x, y } = cellBox(a1Name(col, at)) ?? { x: HDR_W, y: HDR_H };
+  let w = 0;
+  for (let c = col; c < col + cols; c++) w += colWidth(c);
+  // A pixel of the grid's lines shows on the far sides.
+  return { x, y, w: w - 1, h: rows * ROW_H - 1, pinned: col <= layout.frozenCols || row <= layout.frozenRows };
+}
+
+/** The empty cell whose corner is nearest (x, y) on the sheet. */
+function chartCorner(x: number, y: number, but: string): string {
+  const free = (c: number, r: number) => {
+    const cell = board.get(a1Name(c, r));
+    return !cell || cell.name === but || (cell.source === null && cell.value === "");
+  };
+  const near = (at: number, edges: (i: number) => number, last: number) => {
+    let i = 1;
+    while (i < last && (edges(i) + edges(i + 1)) / 2 < at) i++;
+    return i;
+  };
+  const col = near(x - HDR_W, colX, totalCols);
+  const band = y - HDR_H - frozenH();
+  const row = band < 0 ? near(y - HDR_H, frozenTop, Math.max(1, layout.frozenRows)) : (visibleRows[indexAtY(band + ROW_H / 2)] ?? 1);
+  // Outward from there, ring by ring.
+  for (let d = 0; d < 60; d++) {
+    for (let r = Math.max(1, row - d); r <= row + d; r++) {
+      for (let c = Math.max(1, col - d); c <= col + d; c++) {
+        if (Math.max(Math.abs(r - row), Math.abs(c - col)) === d && free(c, r)) return a1Name(c, r);
+      }
+    }
+  }
+  return but;
+}
+
+/** The size of a chart at `name` dragged out to (x, y). */
+function chartSized(name: string, x: number, y: number): [number, number] {
+  const box = chartBox(name, USUAL_SIZE);
+  const [col] = a1Coord(name)!;
+  let cols = MIN_SIZE[0];
+  const right = (n: number) => box.x + colX(col + n) - colX(col);
+  while (cols < 100 && (right(cols) + right(cols + 1)) / 2 < x) cols++;
+  const rows = Math.min(100, Math.max(MIN_SIZE[1], Math.round((y - box.y) / ROW_H)));
+  return [cols, rows];
+}
+
+/** Scroll so a chart is in view, its corner first. */
+export function revealChart(name: string) {
+  const co = a1Coord(name);
+  if (!co) return;
+  const [cols, rows] = board.get(name)?.chart?.size ?? USUAL_SIZE;
+  scrollIntoView(a1Name(co[0] + cols - 1, co[1] + rows - 1));
+  scrollIntoView(name);
 }
 
 function scheduleRender() {
@@ -350,6 +416,7 @@ export function renderGrid(changed: Set<string> | null) {
       if (td) paintCell(td, name);
     }
     refreshColumnBadges();
+    renderCharts();
     return;
   }
   fitColumns();
@@ -437,6 +504,7 @@ export function renderGrid(changed: Set<string> | null) {
     for (const col of scrollCols) cellsEl.appendChild(cellEl(col, row, colX(col) - fw, y));
   }
   placeFillHandle(selRect);
+  renderCharts();
 }
 
 /** Running or queued cells per column, for the headers. Computed once per render. */
@@ -528,7 +596,8 @@ function cellEl(col: number, row: number, x: number, y: number): HTMLElement {
 /** The fill handle at the selection's bottom-right corner. */
 function placeFillHandle(selRect: [number, number, number, number] | null) {
   const h = $("fill-handle");
-  const box = selRect && !refDrag ? cellBox(a1Name(selRect[2], selRect[3])) : null;
+  const chart = !!board.active?.chart && !board.selection.end;
+  const box = selRect && !refDrag && !chart ? cellBox(a1Name(selRect[2], selRect[3])) : null;
   if (!box) {
     h.hidden = true;
     return;
@@ -672,7 +741,9 @@ export function cellFace(td: HTMLElement, cell: Cell) {
   });
   // The error shows on the face only when there is no last value; otherwise in the hover card.
   const err = errorMsg(cell.state);
-  val.textContent = shown || (err !== null ? `error: ${firstLine(err)}` : stateFallback(k));
+  // A chart's last value says nothing once its formula is wrong; the error does.
+  const noChart = err !== null && /^\s*=\s*chart\s*\(/i.test(cell.source ?? "");
+  val.textContent = (noChart ? "" : shown) || (err !== null ? `error: ${firstLine(err)}` : stateFallback(k));
   // The stylesheet labels never-run agents; the value stays empty.
   if (!val.textContent && neverRun(cell)) {
     td.classList.add("unrun");
@@ -862,7 +933,7 @@ function onMouseDown(e: MouseEvent) {
     if (e.detail === 2) {
       fillDrag = null;
       const to = autoFillTarget();
-      if (to) handlers.fillTo(to);
+      if (to) handlers.fillTo(to, e.altKey);
       return;
     }
     fillDrag = board.selection.active;
@@ -950,12 +1021,12 @@ function onMouseMove(e: MouseEvent) {
   }
 }
 
-function onMouseUp() {
+function onMouseUp(e: MouseEvent) {
   if (fillDrag) {
     const sel = board.selectionRect();
     const target = sel ? fillTarget(sel, fillDrag) : null;
     fillDrag = null;
-    if (target) handlers.fillTo(a1Name(target[2], target[3]));
+    if (target) handlers.fillTo(a1Name(target[2], target[3]), e.altKey);
     else renderGrid(null);
     return;
   }

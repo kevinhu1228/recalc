@@ -56,6 +56,7 @@ export interface ActionCtx {
   /** A new board (the open one when it's empty), then `fill` on it. */
   startNew(fill?: () => unknown): void;
   addQuestionColumn(): void;
+  makeChart(): void;
   runColumn(): void;
   toggleSource(): void;
   openTerminalSelected(): void;
@@ -343,6 +344,14 @@ export function initActions(ctx: ActionCtx) {
       shortcut: "⇧⌘Q",
       title: "Ask a question of every row, about the column you pick (documents, or anything else), and say what kind of answer you want",
       run: ctx.addQuestionColumn,
+    },
+    {
+      id: "cell.chart",
+      menu: "Cell",
+      label: "Make a Chart",
+      title: "Draw the selected cells as a chart that changes as they do; a column of answers is counted",
+      enabled: () => onGrid() && !board.active?.chart,
+      run: ctx.makeChart,
     },
     {
       id: "cell.answer_type",

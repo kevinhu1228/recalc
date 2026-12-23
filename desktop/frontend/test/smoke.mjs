@@ -1408,10 +1408,28 @@ side.showTray("decisions");
 await tick();
 assert.ok(!$("side").classList.contains("show-driver"));
 
+// ---- charts: drawn over the grid from the cell that holds the formula ----
+const chartCell = (o) => ({
+  ...mkCell({ name: "H2", kind: "expr", source: '= chart("column", "Sales", A1:B3)', value: "column chart of A1:B3" }),
+  chart: { kind: "column", title: "Sales", labels: ["North", "South"], series: [{ name: "Q1", values: [3, 5], cells: ["B2", "B3"] }], counted: false, waiting: false, ...o },
+});
+const delta = (cells, removed = []) => listeners.board({ payload: { dir: "/repo", full: false, removed, activity: [], cells, agents: { running: 0, queued: 0, max: 4 } } });
+delta([chartCell({})]);
+await tick();
+const drawn = () => doc.querySelector(".chart[data-chart='H2']");
+assert.strictEqual(drawn().querySelectorAll(".chart-bar").length, 2, "a column per value");
+assert.match(drawn().getAttribute("aria-label"), /Sales: column chart of Q1, 2 points/, "a chart says what it is");
+delta([chartCell({ kind: "pie", labels: ["High", "Low"], series: [{ name: "Risk", values: [1, 3], cells: ["B2", "B3"] }], counted: true })]);
+await tick();
+assert.deepStrictEqual([...drawn().querySelectorAll(".chart-row")].map((r) => r.textContent), ["High125%", "Low375%"], "a pie names its slices");
+delta([], ["H2"]);
+await tick();
+assert.ok(!drawn(), "a chart goes with its cell");
+
 // ---- the side panel: counts on the things that have them, a section that folds ----
 assert.strictEqual($("named-count").textContent, String(doc.querySelectorAll("#named .named-row:not(.add)").length), "the named-cells header counts them");
 assert.strictEqual($("needs-count").textContent, ($("status-awaiting").textContent.match(/(\d+) need/) ?? [])[1], "the Needs you tab carries the same count as the status bar");
-assert.strictEqual(doc.querySelectorAll("#toolbar button").length, 7, "the toolbar holds the actions people reach for, not every format");
+assert.strictEqual(doc.querySelectorAll("#toolbar button").length, 8, "the toolbar holds the actions people reach for, not every format");
 // Run is a split button: its ▾ offers Run Selection and asking the Driver.
 press("#toolbar .split-caret");
 await tick();

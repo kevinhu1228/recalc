@@ -154,6 +154,7 @@ const CELL: Spec = &[
         "Add Question Column…",
         "CmdOrCtrl+Shift+Q",
     ),
+    ("cell.chart", "Make a Chart", ""),
     ("cell.answer_type", "Answer Type…", ""),
     ("cell.sparkline", "Show / Hide History Chart", ""),
 ];

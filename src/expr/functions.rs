@@ -42,12 +42,21 @@ fn is_na(e: &str) -> bool {
 const ANY: usize = usize::MAX;
 
 macro_rules! table {
-    ($($name:literal, $sig:literal, $what:literal, $min:expr, $max:expr, $run:expr;)*) => {
+    ($($name:literal, $sig:expr, $what:expr, $min:expr, $max:expr, $run:expr;)*) => {
         &[$(Xl { name: $name, sig: $sig, what: $what, min: $min, max: $max, run: $run }),*]
     };
 }
 
 static XL: &[Xl] = table! {
+    "chart", charts::SIG, charts::WHAT, 2, ANY, |c| {
+        let spec = charts::spec(c.args, c.lookup)?;
+        // Read what it draws, so it redraws when that changes.
+        for cell in spec.ranges.iter().flat_map(|r| &r.cells) {
+            (c.lookup)(cell);
+        }
+        Ok(Val::Str(spec.describe()))
+    };
+
     // totals over rows that match
     "sumifs", "sumifs(sum_range, range, criterion, ...)", "add up the rows where every range matches its criterion", 3, ANY, |c| {
         Ok(Val::Num(c.matched()?.iter().sum()))

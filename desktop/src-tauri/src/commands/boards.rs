@@ -811,7 +811,8 @@ pub(crate) async fn add_question_column(
     let (mut max_col, mut max_row) = (0, 0);
     for c in board.engine.all_cells() {
         if let Some((s, col, row)) = cell_coord(&c.name) {
-            if s != sheet.as_deref() {
+            // A chart floats beside the table; it isn't one of its columns.
+            if s != sheet.as_deref() || board.engine.is_chart(&c.name) {
                 continue;
             }
             max_col = max_col.max(col);
@@ -878,7 +879,15 @@ pub(crate) async fn add_question_column(
         entries.push((name.clone(), prompt));
         answers.push(name);
     }
-    let previous = entries.iter().map(|(n, _)| board.engine.was(n)).collect();
+    let mut previous = board
+        .engine
+        .clear_of_charts(sheet.as_deref(), col, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    for (name, _) in &entries {
+        if !previous.iter().any(|w| w.name == *name) {
+            previous.push(board.engine.was(name));
+        }
+    }
     board
         .engine
         .set_many(entries, Actor::Human)

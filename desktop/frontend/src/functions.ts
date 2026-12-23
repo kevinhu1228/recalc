@@ -2,6 +2,7 @@
 // RECALC_WRITE_DOCS=1 cargo test -p recalc the_app_lists
 
 export const EXCEL_FUNCTIONS = [
+  { name: "chart", sig: "chart(type, title, range, ...[, columns_wide, rows_tall])", what: "draw a \"column\", \"bar\", \"line\" or \"pie\" chart over the grid here; the first column names the points, and a column of words is counted" },
   { name: "sumifs", sig: "sumifs(sum_range, range, criterion, ...)", what: "add up the rows where every range matches its criterion" },
   { name: "countmatches", sig: "countmatches(range, criterion, ...)", what: "count the rows where every range matches, ignoring capitals (Excel's COUNTIFS)" },
   { name: "averageif", sig: "averageif(range, criterion[, average_range])", what: "average the cells beside those that match" },

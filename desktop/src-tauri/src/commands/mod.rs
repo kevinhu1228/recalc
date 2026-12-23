@@ -28,6 +28,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         edit_computed,
         delete_cells,
         fill,
+        extend,
+        new_chart,
+        restyle_chart,
+        move_chart,
         paste_text,
         paste_cells,
         paste_values,
@@ -185,10 +189,12 @@ async fn delete_cells(
 ) -> Result<Vec<String>, String> {
     let mut board = state.lock();
     let (kept, deletable): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| {
-        board
-            .engine
-            .cell(n)
-            .is_some_and(|c| c.source.is_some() && matches!(c.def_by, Some(Actor::Agent(_))))
+        // A chart holds no answer: an agent's goes like a person's.
+        !board.engine.is_chart(n)
+            && board
+                .engine
+                .cell(n)
+                .is_some_and(|c| c.source.is_some() && matches!(c.def_by, Some(Actor::Agent(_))))
     });
     let removed = board
         .engine
@@ -398,6 +404,96 @@ async fn fill(
         .fill(&from, &to, dir, Actor::Human)
         .map_err(|e| e.to_string())?;
     board.record_edits(changed);
+    board::emit_changes(&app, &mut board);
+    Ok(())
+}
+
+/// The fill handle dragged from the selection `from`:`to` out to `end`: goes
+/// on with the pattern, or with `copy` repeats the cells.
+#[tauri::command]
+async fn extend(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    from: String,
+    to: String,
+    end: String,
+    dir: String,
+    copy: bool,
+) -> Result<(), String> {
+    let dir = match dir.as_str() {
+        "down" => Fill::Down,
+        "right" => Fill::Right,
+        _ => return Err(format!("bad fill direction {dir:?}")),
+    };
+    let mut board = state.lock();
+    let changed = board
+        .engine
+        .extend((&from, &to), &end, dir, copy, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    board.record_edits(changed);
+    board::emit_changes(&app, &mut board);
+    Ok(())
+}
+
+/// Chart the cells selected. Returns the cell the chart is in.
+#[tauri::command]
+async fn new_chart(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    from: String,
+    to: String,
+) -> Result<String, String> {
+    let mut board = state.lock();
+    let (name, source) = board
+        .engine
+        .new_chart(&from, &to, None)
+        .map_err(|e| e.to_string())?;
+    let was = board.engine.was(&name);
+    board
+        .engine
+        .set(&name, &source, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    board.record_edits(vec![was]);
+    board::emit_changes(&app, &mut board);
+    Ok(name)
+}
+
+/// Change a chart's kind, title or size (columns wide, rows tall).
+#[tauri::command]
+async fn restyle_chart(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    name: String,
+    kind: Option<String>,
+    title: Option<String>,
+    size: Option<(u32, u32)>,
+) -> Result<(), String> {
+    let kind = kind.map(|k| recalc::chart::Kind::parse(&k)).transpose()?;
+    let change = recalc::expr::ChartChange { kind, title, size };
+    let mut board = state.lock();
+    let was = board
+        .engine
+        .restyle_chart(&name, &change, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    board.record_edits(vec![was]);
+    board::emit_changes(&app, &mut board);
+    Ok(())
+}
+
+/// Move a chart so its corner is in the empty cell `to`.
+#[tauri::command]
+async fn move_chart(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    name: String,
+    to: String,
+) -> Result<(), String> {
+    let mut board = state.lock();
+    let was = board
+        .engine
+        .move_chart(&name, &to, Actor::Human)
+        .map_err(|e| e.to_string())?;
+    board.record_edits(was);
     board::emit_changes(&app, &mut board);
     Ok(())
 }

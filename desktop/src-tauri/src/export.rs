@@ -2,12 +2,17 @@
 //! formulas as formulas where Excel has the same ones (the last value beside
 //! each); a citation or review mark becomes the cell's note.
 
-use recalc::engine::Engine;
+use recalc::chart::{Chart, Kind, Run};
+use recalc::engine::{Engine, USUAL_SIZE};
 use recalc::expr;
 use recalc::model::{
     cell_coord, Align, Cell, CellKind, CellState, Fill, Format, MarkKind, NumFormat,
 };
-use rust_xlsxwriter::{Color, Format as XFormat, FormatAlign, Formula, Note, Workbook, Worksheet};
+use rust_xlsxwriter::{
+    Chart as XChart, ChartAxisLabelPosition, ChartEmptyCells, ChartFont, ChartLegendPosition,
+    ChartLine, ChartType, Color, Format as XFormat, FormatAlign, Formula, Note, Workbook,
+    Worksheet,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -248,6 +253,255 @@ fn frozen(layout: &str) -> (u32, u16) {
     )
 }
 
+/// The grid's chart colors, in the light theme (`desktop/frontend/styles.css`).
+const SERIES: [u32; 8] = [
+    0x257DE0, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0x008A17, 0x6A4CE2, 0xEC4647,
+];
+
+/// The worksheet with the numbers of charts Excel can't draw from the cells:
+/// how many cells hold each answer.
+const CHART_DATA: &str = "Chart data";
+
+/// Cells on a worksheet: its name, first row and column, last row and column.
+type Place = (String, u32, u16, u32, u16);
+
+/// Where a run of cells went; None for facts of cells (`B2.cost`), which no
+/// worksheet has.
+fn place(run: &Run, tab: &dyn Fn(Option<&str>) -> String) -> Option<Place> {
+    let (sheet, c1, r1) = cell_coord(&run.0)?;
+    let (_, c2, r2) = cell_coord(&run.1)?;
+    Some((tab(sheet), r1 - 1, (c1 - 1) as u16, r2 - 1, (c2 - 1) as u16))
+}
+
+/// Numbers for charts, gathered while the sheets are written.
+#[derive(Default)]
+struct ChartData {
+    /// Columns: a heading, and what's in each cell under it.
+    columns: Vec<(String, Vec<Datum>)>,
+}
+
+enum Datum {
+    Text(String),
+    Num(f64),
+    /// A formula and what it comes to.
+    Formula(String, f64),
+    Blank,
+}
+
+impl ChartData {
+    fn add(&mut self, head: &str, cells: Vec<Datum>) -> Place {
+        let col = self.columns.len() as u16;
+        let last = cells.len().max(1) as u32;
+        self.columns.push((head.to_string(), cells));
+        (CHART_DATA.into(), 1, col, last, col)
+    }
+
+    fn write(&self, book: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
+        if self.columns.is_empty() {
+            return Ok(());
+        }
+        let sheet = book.add_worksheet();
+        sheet.set_name(CHART_DATA)?;
+        let bold = XFormat::new().set_bold();
+        for (col, (head, cells)) in self.columns.iter().enumerate() {
+            let col = col as u16;
+            sheet.write_string_with_format(0, col, head, &bold)?;
+            for (i, cell) in cells.iter().enumerate() {
+                let row = i as u32 + 1;
+                match cell {
+                    Datum::Text(t) => sheet.write_string(row, col, t)?,
+                    Datum::Num(n) => sheet.write_number(row, col, *n)?,
+                    Datum::Formula(f, n) => {
+                        sheet.write_formula(row, col, Formula::new(f).set_result(n.to_string()))?
+                    }
+                    Datum::Blank => continue,
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The chart as one of Excel's own, drawing the same cells.
+fn excel_chart(
+    chart: &Chart,
+    engine: &Engine,
+    tab: &dyn Fn(Option<&str>) -> String,
+    data: &mut ChartData,
+) -> XChart {
+    let below = chart
+        .series
+        .iter()
+        .flat_map(|s| &s.values)
+        .any(|v| v.is_some_and(|v| v < 0.0));
+    // The grid draws no pie of negative numbers; Excel would, as if positive.
+    let kind = match chart.kind {
+        Kind::Pie if below => Kind::Column,
+        kind => kind,
+    };
+    let mut x = XChart::new(match kind {
+        Kind::Column => ChartType::Column,
+        Kind::Bar => ChartType::Bar,
+        Kind::Line => ChartType::Line,
+        Kind::Pie => ChartType::Pie,
+    });
+    let on_sheet = |run: &Run| (!chart.counted).then(|| place(run, tab)).flatten();
+    let labels = match &chart.labels_from {
+        Some(run) if on_sheet(run).is_some() => on_sheet(run),
+        None if !chart.counted => None,
+        _ => Some(data.add(
+            &chart.title,
+            chart.labels.iter().cloned().map(Datum::Text).collect(),
+        )),
+    };
+    let drawn = if kind == Kind::Pie { 1 } else { usize::MAX };
+    for (i, s) in chart.series.iter().take(drawn).enumerate() {
+        let values = on_sheet(&s.cells).unwrap_or_else(|| {
+            let counts = place(&s.cells, tab).filter(|_| chart.counted);
+            let cells = chart
+                .labels
+                .iter()
+                .zip(&s.values)
+                .map(|(label, n)| match (n, &counts) {
+                    (None, _) => Datum::Blank,
+                    (Some(n), Some(at)) if counts_alike(engine, &s.cells, label, *n) => {
+                        Datum::Formula(count_formula(at, label), *n)
+                    }
+                    (Some(n), _) => Datum::Num(*n),
+                })
+                .collect();
+            data.add(&s.name, cells)
+        });
+        let series = x.add_series();
+        series.set_values(as_range(&values));
+        if let Some(labels) = &labels {
+            series.set_categories(as_range(labels));
+        }
+        match s.heading.as_ref().and_then(|h| cell_coord(h)) {
+            Some((sheet, c, r)) => {
+                series.set_name((tab(sheet).as_str(), r - 1, (c - 1) as u16));
+            }
+            None if !s.name.is_empty() => {
+                series.set_name(s.name.as_str());
+            }
+            None => {}
+        }
+        let color = |i: usize| Color::RGB(SERIES[i % SERIES.len()]);
+        if kind == Kind::Pie {
+            series.set_point_colors(&(0..chart.labels.len()).map(color).collect::<Vec<_>>());
+        } else if kind == Kind::Line {
+            series.set_format(ChartLine::new().set_color(color(i)).set_width(2.0));
+        } else {
+            series.set_format(rust_xlsxwriter::ChartSolidFill::new().set_color(color(i)));
+            series.set_gap(60);
+        }
+    }
+    if chart.title.is_empty() {
+        x.title().set_hidden();
+    } else {
+        x.title()
+            .set_name(chart.title.as_str())
+            .set_font(ChartFont::new().set_bold().set_size(12));
+    }
+    if kind != Kind::Pie {
+        let format = axis_format(chart, engine);
+        let dates = chart.labels_from.is_some()
+            && chart
+                .labels
+                .iter()
+                .all(|l| expr::dates::parse(l).is_some_and(|d| expr::dates::iso(d) == *l));
+        // The library's axes are as drawn: across, and up the side.
+        let bar = kind == Kind::Bar;
+        let numbers = if bar { x.x_axis() } else { x.y_axis() };
+        numbers
+            .set_num_format(format)
+            .set_major_gridlines(true)
+            .set_major_gridlines_line(ChartLine::new().set_color(Color::RGB(0xE6E5E8)));
+        let names = if bar { x.y_axis() } else { x.x_axis() };
+        names.set_major_gridlines(false);
+        if dates {
+            names.set_num_format("yyyy\\-mm\\-dd");
+        }
+        if below {
+            // Beside the drawing, not over the bars that go under 0.
+            names.set_label_position(ChartAxisLabelPosition::Low);
+        }
+        if bar {
+            // Top to bottom, as on the grid, with the numbers still below.
+            names.set_reverse();
+            x.x_axis().set_label_position(ChartAxisLabelPosition::High);
+        }
+    }
+    if chart.series.len() < 2 && kind != Kind::Pie {
+        x.legend().set_hidden();
+    } else {
+        x.legend().set_position(ChartLegendPosition::Bottom);
+    }
+    x.show_empty_cells_as(ChartEmptyCells::Gaps);
+    x
+}
+
+/// How the axis writes its numbers: as the cells drawn do.
+fn axis_format(chart: &Chart, engine: &Engine) -> String {
+    let like = chart.series.iter().find_map(|s| s.like.as_ref());
+    let cell = like.and_then(|n| engine.cell(n)).filter(|_| !chart.counted);
+    let format = cell.and_then(|c| c.format.as_ref());
+    let raw = cell.map_or("", |c| c.value.trim());
+    let most = chart.series.iter().flat_map(|s| s.values.iter().flatten());
+    let most = most.fold(0.0f64, |m, v| m.max(v.abs()));
+    match format.and_then(|f| f.num) {
+        Some(NumFormat::Percent) => "0%".into(),
+        Some(NumFormat::Currency) => {
+            let code = format.and_then(|f| f.currency.as_deref());
+            format!(
+                "{}#,##0{}",
+                currency_prefix(code),
+                if most < 10.0 { ".00" } else { "" }
+            )
+        }
+        _ if raw.ends_with('%') => "0%".into(),
+        _ if raw.trim_start_matches('-').starts_with('$') => {
+            format!("$#,##0{}", if most < 10.0 { ".00" } else { "" })
+        }
+        _ if most >= 1000.0 => "#,##0".into(),
+        _ => "General".into(),
+    }
+}
+
+fn as_range((sheet, r1, c1, r2, c2): &Place) -> (&str, u32, u16, u32, u16) {
+    (sheet, *r1, *c1, *r2, *c2)
+}
+
+fn count_formula((sheet, r1, c1, r2, c2): &Place, label: &str) -> String {
+    let at = |c: &u16, r: &u32| {
+        let name = recalc::model::a1_name(u32::from(*c) + 1, r + 1);
+        let split = name.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+        format!("${}${}", &name[..split], &name[split..])
+    };
+    format!(
+        "COUNTIF({}!{}:{},{})",
+        recalc::model::quote_sheet(sheet),
+        at(c1, r1),
+        at(c2, r2),
+        expr::quoted(label)
+    )
+}
+
+/// Whether Excel's COUNTIF would count as the chart did: it takes `*`, `?`
+/// and `>` as more than text, and reads a cell whole.
+fn counts_alike(engine: &Engine, run: &Run, label: &str, n: f64) -> bool {
+    if label.contains(['*', '?', '~']) || label.starts_with(['<', '>', '=']) || label.len() > 200 {
+        return false;
+    }
+    let cells = recalc::model::range_cells(&run.0, recalc::model::split_sheet(&run.1).1);
+    let same = cells.unwrap_or_default().into_iter().filter(|c| {
+        engine
+            .cell(c)
+            .is_some_and(|c| c.value.eq_ignore_ascii_case(label))
+    });
+    same.count() as f64 == n
+}
+
 /// The worksheet named cells go on, a name and a value in each row.
 const NAMED: &str = "Named cells";
 
@@ -292,6 +546,8 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
             .iter()
             .map(|s| (Some(s.as_str()), s.clone(), layout["sheets"][s].clone())),
     );
+    let tab_of = |s: Option<&str>| s.map_or(first_name.clone(), &tab);
+    let mut chart_data = ChartData::default();
     for (on, name, layout) in tabs {
         let sheet = book.add_worksheet();
         sheet.set_name(&name).map_err(|e| e.to_string())?;
@@ -309,6 +565,26 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
         let mut wide: BTreeMap<u16, f64> = cells.iter().map(|(_, c, _)| (*c, USUAL)).collect();
         wide.extend(set);
         for (row, col, cell) in cells {
+            if engine.is_chart(&cell.name) {
+                let Some(chart) = engine.chart(&cell.name) else {
+                    continue;
+                };
+                if chart.series.is_empty() {
+                    continue; // nothing to draw yet
+                }
+                let (across, tall) = chart.size.unwrap_or(USUAL_SIZE);
+                let width: f64 = (col..col + across as u16)
+                    .map(|c| wide.get(&c).unwrap_or(&USUAL) * 7.0)
+                    .sum();
+                // A row is 20 pixels in Excel, so it covers the rows it does here.
+                let mut x = excel_chart(&chart, engine, &tab_of, &mut chart_data);
+                x.set_width(width.max(280.0) as u32)
+                    .set_height((tall * 20).max(180));
+                sheet
+                    .insert_chart(row, col, &x)
+                    .map_err(|e| e.to_string())?;
+                continue;
+            }
             // A question heads its column on several lines, as in the grid.
             let mut head = None;
             if row == 0 && rows > 0 && cell.value.chars().count() as f64 > wide[&col] {
@@ -353,6 +629,7 @@ pub fn write(engine: &Engine, layout: &str, path: &Path) -> Result<(), String> {
         sheet.set_column_width(0, 24).map_err(|e| e.to_string())?;
         sheet.set_column_width(1, 60).map_err(|e| e.to_string())?;
     }
+    chart_data.write(&mut book).map_err(|e| e.to_string())?;
     book.save(path).map_err(|e| e.to_string())
 }
 
@@ -381,6 +658,44 @@ fn sheet_name(dir: &Path) -> String {
 mod tests {
     use super::*;
     use recalc::model::{Actor, Cite, Mark};
+
+    #[tokio::test]
+    async fn charts_go_out_as_excel_charts_of_the_same_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open(dir.path()).unwrap();
+        e.paste_text(
+            "My Data!A1",
+            "Vendor\tPrice\tRisk\nAcme\t10\tHigh\nBolt\t20\tLow\nCrow\t30\tHigh",
+            Actor::Human,
+        )
+        .unwrap();
+        for (at, src) in [
+            ("B2", "= chart('bar', 'Prices', 'My Data'!A1:B4)"),
+            ("B20", "= chart('pie', 'Risk', 'My Data'!C1:C4, 3, 10)"),
+            ("B40", "= chart('line', '', 'My Data'!F1:G9)"),
+            ("H1", "= chart('spider', '', 'My Data'!A1:B4)"),
+        ] {
+            e.set(at, src, Actor::Human).unwrap();
+        }
+        let out = dir.path().join("board.xlsx");
+        write(&e, "", &out).unwrap();
+        let first = part(&out, "xl/charts/chart1.xml");
+        assert!(first.contains("'My Data'!$B$2:$B$4"), "{first}");
+        assert!(first.contains("'My Data'!$A$2:$A$4") && first.contains("<c:barDir val=\"bar\"/>"));
+        // Answers are counted on a sheet of their own, by formula.
+        let second = part(&out, "xl/charts/chart2.xml");
+        assert!(second.contains("'Chart data'!$B$2:$B$3"), "{second}");
+        let data = part(&out, "xl/worksheets/sheet3.xml");
+        assert!(
+            data.contains("COUNTIF('My Data'!$C$2:$C$4,\"High\")"),
+            "{data}"
+        );
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let third = zip.by_name("xl/charts/chart3.xml").is_ok();
+        assert!(!third, "nothing to draw in the others");
+        // No cell says "bar chart of …" under a chart.
+        assert!(!part(&out, "xl/sharedStrings.xml").contains("chart of"));
+    }
 
     #[tokio::test]
     async fn workbook_carries_values_formats_and_evidence() {

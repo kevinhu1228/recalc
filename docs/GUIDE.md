@@ -115,6 +115,16 @@ A few things differ from Excel:
 
 A formula over an agent's answer that hasn't come in yet waits for it instead of counting it as 0. Until the answer arrives, `==`, text functions, and counts read the cell as blank, so a "how many are answered" count works while runs are going. If the run failed, the formula shows its error. For anything beyond this function set, use a command.
 
+### Charts
+
+Select a table, or one cell in it, and press **Chart** in the toolbar. The chart appears beside the table and redraws when a cell it reads changes, agents' answers included.
+
+- The buttons on a selected chart switch between columns, bars, a line, and a pie. Double-click its title to change it.
+- Drag it to move it, and drag its bottom right corner to resize it. Delete removes it, and ⌘Z takes any of these back.
+- A column of answers without numbers is counted: a Risk column becomes how many are High, Medium and Low.
+
+A chart is a formula in the cell at its top left corner, so you or an agent can write one too: `= chart("column", "Sales by region", A1:C9)`. The kinds are `column`, `bar`, `line` and `pie`. When the names and the numbers aren't side by side, give each its own range: `= chart("bar", "Amount", B1:B9, D1:D9)`. Two numbers at the end set its size in columns and rows: `= chart("pie", "Risk", C1:C20, 3, 9)`.
+
 ### Excel workbooks
 
 File → Open… takes an `.xlsx` and makes a new board of it in `~/Documents/recalc boards`; the workbook itself isn't changed. Its sheets, values, number formats, column widths and frozen rows come along, and its formulas stay live. In a terminal, `recalc import budget.xlsx` does the same in an empty folder.
@@ -125,7 +135,7 @@ When cells name documents that sit beside the workbook (`contracts/lease.pdf`), 
 
 Charts, pivot tables, macros, comments, and cell colors don't come over, nor do workbooks with a password or more than 50,000 cells. A whole column (`A:A`) becomes its used rows with some room to grow.
 
-File → Export Excel Workbook… writes one back, with formulas as formulas. Commands, actions and agents' answers go out as their values, and so do formulas that ask what Excel can't, such as who verified a cell.
+File → Export Excel Workbook… writes one back, with formulas as formulas. Commands, actions and agents' answers go out as their values, and so do formulas that ask what Excel can't, such as who verified a cell. Charts go out as Excel charts of the same cells.
 
 ### Commands that watch
 
@@ -163,7 +173,7 @@ The output can be:
 Rows and columns insert, delete, and sort like any spreadsheet's. References follow their cells, so a `sum` over a block still covers the block after a sort. A reference to a deleted cell becomes `#REF!` instead of reading whatever moved into its place.
 
 - **Undo** (⌘Z) takes back a delete, an insert, or a sort, and a whole paste or fill in one step. An agent's answer comes back with its flag, sign-off and passage, without running again. If what it read has changed since, it comes back marked out of date.
-- **Fill** with Fill Down (⌘D) and Fill Right (⌘R).
+- **Fill** with Fill Down (⌘D) and Fill Right (⌘R), or drag the small square at the selection's corner. Dragging goes on with a pattern: 1, 2 becomes 3, 4, and Mon becomes Tue. Hold ⌥ to repeat the cells instead.
 - **Paste Values** (⇧⌘V) pastes plain values.
 - **Formats:** cells take bold, italic, alignment, a fill color, and a number format (currency, percent, date, and so on). A number format changes how a value is shown, never what the file holds.
 - **Viewing:** Make Header Row keeps row 1 in view and out of sorts. Freeze Panes at Selection pins rows and columns, Wrap Text (⌥⌘W) shows long values in full, and hovering a cell shows its whole value too.
@@ -444,7 +454,7 @@ The idea is an old one: a *tuple space*, where independent processes coordinate 
 ## What recalc is not
 
 - **Not an AI spreadsheet.** Quadratic, Copilot in Excel, and similar tools put a model *inside* a spreadsheet to write formulas for you. recalc is a coordination surface *between* you and agents you already run, local and file-backed, with no model inside it. It doesn't do the work; it makes the work visible and checkable.
-- **Not all of Excel.** It reads the formulas most workbooks use, but has no array formulas, pivot tables, charts, or macros. For more than a formula can say, use a command.
+- **Not all of Excel.** It reads the formulas most workbooks use, but has no array formulas, pivot tables, or macros. For more than a formula can say, use a command.
 - **Not a cloud service.** There are no accounts, no server, and no telemetry.
   - The one request recalc makes on its own is a daily check for a new version against its GitHub releases (Check for Updates… turns it off). Updates install only when signed with the project's key.
   - The agents you run send what they send to their own providers.

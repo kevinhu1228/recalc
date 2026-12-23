@@ -4,7 +4,8 @@
 //!
 //! `write` changes cells, `graph` recomputes them, `runs` spawns and queues
 //! `$`/`!`/`@` runs, `decisions` handles questions, `agents` builds agent
-//! commands, `structure` moves rows and columns, `watch` re-runs on file
+//! commands, `charts` places charts, `series` is what the fill handle
+//! continues, `structure` moves rows and columns, `watch` re-runs on file
 //! changes, `sync` absorbs other processes' writes, `templates` loads and
 //! saves boards.
 
@@ -22,11 +23,13 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 mod agents;
+mod charts;
 mod decisions;
 mod graph;
 mod refresh;
 mod rows;
 mod runs;
+mod series;
 mod sheets;
 mod structure;
 mod sync;
@@ -37,6 +40,7 @@ mod undo;
 mod watch;
 mod write;
 
+pub use charts::USUAL_SIZE;
 use graph::{glob_root, walk_matches};
 use refresh::Outcome;
 pub use refresh::{AnswerState, RefreshTally};

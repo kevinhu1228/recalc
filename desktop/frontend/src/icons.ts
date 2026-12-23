@@ -24,6 +24,11 @@ const PATHS: Record<string, string> = {
   sort: '<path d="M4 3v10M4 13l-2-2M4 13l2-2" /><path d="M8 4h6M8 8h4M8 12h2" />',
   driver:
     '<path d="M2.5 3.5h11v7.5H7.5L4.5 13.5v-2.5h-2z" /><path d="M6 7h4" />',
+  chart: '<path d="M2.5 13.5h11" /><path d="M4.5 11V8M8 11V3.5M11.5 11V6" stroke-width="2.2" />',
+  chart_column: '<path d="M4 13V8M8 13V3M12 13V6" stroke-width="2.4" />',
+  chart_bar: '<path d="M3 4h6M3 8h10M3 12h4" stroke-width="2.4" />',
+  chart_line: '<path d="M2.5 11.5l3.5-4 3 2.5 4.5-6" />',
+  chart_pie: '<circle cx="8" cy="8" r="5.5" /><path d="M8 8V2.5M8 8l4.5 3.2" />',
   close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />',
   column: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M9.5 2.5v11M2.5 6h11" /><path d="M11.5 8.5v3M10 10h3" />',
 };

@@ -151,6 +151,33 @@ export interface StaleInput {
   now: string;
 }
 
+export type ChartKind = "column" | "bar" | "line" | "pie";
+
+/** What a chart cell draws. Mirrors chart::Chart; cells are full names. */
+export interface ChartData {
+  kind: ChartKind;
+  title: string;
+  labels: string[];
+  labels_from?: [string, string];
+  series: ChartSeries[];
+  /** The values are how many cells hold each label. */
+  counted: boolean;
+  /** Some of the cells drawn have no answer yet. */
+  waiting: boolean;
+  /** Columns wide and rows tall, when the formula says. */
+  size?: [number, number];
+}
+
+export interface ChartSeries {
+  name: string;
+  /** The cell its name is from. */
+  heading?: string;
+  values: Array<number | null>;
+  cells: [string, string];
+  /** A cell whose format the numbers take. */
+  like?: string;
+}
+
 export interface Cell {
   name: string;
   kind: Kind;
@@ -183,6 +210,8 @@ export interface Cell {
   /** What a streaming agent run is doing now, e.g. "Bash cargo test". */
   activity?: string;
   spark?: number[];
+  /** What to draw over the grid at this cell, when it's a chart. */
+  chart?: ChartData;
   /** Live session status for @ cells: "running" | "waiting?" (best-effort). */
   session?: string;
   stale_inputs?: StaleInput[];

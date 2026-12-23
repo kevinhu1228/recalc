@@ -49,6 +49,7 @@ const KINDS: Array<[string, string]> = [
   ["42", "a value, typed as is"],
   ["=SUM(B2:B9)", "a formula, as in Excel; ={B2} with braces works too"],
   ["= {name} & ' Inc'", "& joins text; $1,200, 1,000 and 5% count as numbers"],
+  ["= chart('column', 'Sales', A1:C9)", "a chart of those cells, drawn over the grid and redrawn as they change; the Chart button writes it for you"],
   ["$ cargo test 2>&1", "a command; output is the value, re-runs when inputs change"],
   ["! git commit -am {msg}", "an action with side effects; runs only when you run it"],
   ["@claude('prompt', {A1:B3})", "an agent call; like ! it runs only when you run it"],
@@ -127,7 +128,7 @@ const REVIEW: Array<[string, string]> = [
   ["right-click a row or column header", "insert or delete rows and columns; references follow their cells"],
   ["File → Import Files as Rows", "a folder's files down a column, one document per row"],
   ["File → Open…, with an .xlsx", "a new board from an Excel workbook, its formulas live; any kept as values are listed on Import notes"],
-  ["File → Export Excel Workbook…", "formulas, values and formats; every citation and mark becomes a cell note"],
+  ["File → Export Excel Workbook…", "formulas, values, formats and charts; every citation and mark becomes a cell note"],
 ];
 
 // ---- the document-grids guide: the long form, for people running a review ----

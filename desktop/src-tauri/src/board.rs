@@ -243,6 +243,9 @@ fn cell_json(board: &Board, sessions: &HashMap<String, pty::SessionStatus>, cell
             .collect();
         map.insert("spark".into(), json!(spark));
     }
+    if let Some(chart) = board.engine.chart(&cell.name) {
+        map.insert("chart".into(), json!(chart));
+    }
     if let Some(status) = sessions.get(&cell.name) {
         map.insert("session".into(), json!(status.to_string()));
         let stale: Vec<Value> = board

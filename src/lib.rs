@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod bundle;
+pub mod chart;
 pub mod cli;
 pub mod crash;
 pub mod danger;

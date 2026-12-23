@@ -1327,6 +1327,7 @@ const TOOLBAR: Array<[string, string, string] | "|" | "spacer"> = [
   "|",
   ["agent.new", "agent", "Agent cell"],
   ["cell.add_column", "column", "Question"],
+  ["cell.chart", "chart", "Chart"],
   "|",
   ["help.palette", "palette", "Commands"],
 ];

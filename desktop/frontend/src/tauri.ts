@@ -1,7 +1,7 @@
 // The IPC surface: one thin wrapper per backend command, typed.
 
 import { board } from "./state.js";
-import type { Format, Snapshot } from "./types.js";
+import type { ChartKind, Format, Snapshot } from "./types.js";
 
 interface TauriGlobal {
   core: { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> };
@@ -16,11 +16,11 @@ declare global {
   }
 }
 
-/** Commands whose `name`, `names`, `at`, `from`, `to` and `origin` are cells:
+/** Commands whose `name`, `names`, `at`, `from`, `to`, `end` and `origin` are cells:
  * the window names them as the grid shows them (`A2` on the shown sheet,
  * `Sheet1!A2` elsewhere), the backend by full name (`Notes!A2`, `A2`). */
 const CELL_COMMANDS = new Set([
-  "set_cell", "edit_computed", "delete_cells", "fill", "paste_text", "paste_values", "paste_cells",
+  "set_cell", "edit_computed", "delete_cells", "fill", "extend", "new_chart", "restyle_chart", "move_chart", "paste_text", "paste_values", "paste_cells",
   "trigger", "stop", "set_format", "set_answer_type", "run_selection", "resolve_decision", "console",
   "needs_confirm", "set_series", "dismiss_suggestion", "set_mark", "import_csv", "import_files",
   "settle_changes", "adopt_suggestion",
@@ -33,7 +33,7 @@ function backendArgs(cmd: string, args?: Record<string, unknown>): Record<string
   if (SHEET_COMMANDS.has(cmd)) return { ...args, sheet: board.sheet };
   if (!args || !CELL_COMMANDS.has(cmd)) return args;
   const out = { ...args };
-  for (const key of ["name", "at", "from", "to", "origin"]) {
+  for (const key of ["name", "at", "from", "to", "end", "origin"]) {
     if (typeof out[key] === "string") out[key] = board.full(out[key] as string);
   }
   if (Array.isArray(out.names)) out.names = (out.names as string[]).map((n) => board.full(n));
@@ -67,6 +67,14 @@ export const editComputed = (name: string, typed: string) =>
 export const deleteCells = (names: string[]) => invoke<string[]>("delete_cells", { names });
 export const fill = (from: string, to: string, dir: "down" | "right") =>
   invoke<void>("fill", { from, to, dir });
+/** The fill handle, dragged from `from`:`to` out to `end`. */
+export const extend = (from: string, to: string, end: string, dir: "down" | "right", copy: boolean) =>
+  invoke<void>("extend", { from, to, end, dir, copy });
+/** Chart the cells; the cell the chart is in, by its full name. */
+export const newChart = (from: string, to: string) => invoke<string>("new_chart", { from, to });
+export const restyleChart = (name: string, change: { kind?: ChartKind; title?: string; size?: [number, number] }) =>
+  invoke<void>("restyle_chart", { name, ...change });
+export const moveChart = (name: string, to: string) => invoke<void>("move_chart", { name, to });
 export const pasteText = (at: string, text: string) =>
   invoke<number>("paste_text", { at, text });
 /** Paste values as literal cells, whatever they start with; null skips a cell. */

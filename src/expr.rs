@@ -9,9 +9,11 @@
 
 use crate::model::{cell_coord, range_cells, ref_name, A1Ref};
 
+mod charts;
 pub mod dates;
 mod functions;
 
+pub use charts::{chart_spec, quoted, rewrite_chart, Change as ChartChange, Spec as ChartSpec};
 pub use functions::{docs, FuncDoc};
 
 /// Suffixes that read a cell's facts instead of its value: last run's exit
@@ -1427,6 +1429,9 @@ pub fn for_excel(src: &str, tabs: &Tabs) -> Option<String> {
             },
             Tok::Ident(name) if matches!(toks.get(n + 1), Some((Tok::LParen, _))) => {
                 let lower = name.to_ascii_lowercase();
+                if lower == "chart" {
+                    return None; // written as a chart of Excel's own
+                }
                 calls.push((lower.clone(), 0));
                 out.push_str(&match lower.as_str() {
                     "avg" => "AVERAGE".to_string(),

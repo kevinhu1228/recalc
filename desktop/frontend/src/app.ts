@@ -228,7 +228,7 @@ function deleteSelected() {
   if (names.length === 0) return;
   const single = names.length === 1 ? board.get(names[0]) : undefined;
   // Clearing an agent-computed cell goes through the computed-cell edit path, not delete.
-  if (single && single.source != null && single.def_by?.startsWith("agent:")) {
+  if (single && !single.chart && single.source != null && single.def_by?.startsWith("agent:")) {
     void run(api.editComputed(single.name, ""));
     return;
   }
@@ -246,6 +246,25 @@ function fillSelection(dir: "down" | "right") {
   const r = board.selectionRect();
   if (!r) return;
   void run(api.fill(a1Name(r[0], r[1]), a1Name(r[2], r[3]), dir));
+}
+
+/** Chart what's selected, beside it, and show the chart. */
+function makeChart() {
+  const r = board.selectionRect();
+  if (!r) return;
+  void api
+    .newChart(a1Name(r[0], r[1]), a1Name(r[2], r[3]))
+    .then((full) => {
+      const name = board.local(full);
+      select(name);
+      grid.revealChart(name);
+    })
+    .catch((e) => chrome.toast(sentence(String(e)), 4000));
+}
+
+/** An error as a message on its own: capitalized. */
+function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function runWithConfirm(cell: Cell) {
@@ -1435,6 +1454,7 @@ function contextMenu(x: number, y: number) {
     entry("cell.flag"),
     cell?.cite ? { label: "Show Source", shortcut: "⌥⌘S", run: () => side.showSource(cell) } : entry("cell.sparkline"),
     null,
+    entry("cell.chart"),
     entry("format.more"),
     entry("format.clear"),
     null,
@@ -1463,6 +1483,7 @@ function headerMenu(x: number, y: number, axis: "rows" | "cols", index: number) 
       : [
           entry("cell.run_column"),
           entry("cell.add_column"),
+          entry("cell.chart"),
           null,
           entry("edit.sort_asc"),
           entry("edit.sort_desc"),
@@ -1486,16 +1507,17 @@ function headerMenu(x: number, y: number, axis: "rows" | "cols", index: number) 
 
 grid.initGrid({
   select,
-  fillTo: (to) => {
-    // Dragged past the selection: fill from its top-left to the pointer, then select
-    // the filled block.
+  fillTo: (to, copy) => {
+    // Dragged past the selection: carry it on to the pointer, then select it all.
     const r = board.selectionRect();
     if (!r) return;
     const from = a1Name(r[0], r[1]);
     const toCo = a1Coord(to)!;
     const dir = toCo[1] > r[3] ? "down" : "right";
-    void run(api.fill(from, to, dir)).then(() => board.select(from, to));
+    void run(api.extend(from, a1Name(r[2], r[3]), to, dir, copy)).then(() => board.select(from, to));
   },
+  restyle: (name, change) => void run(api.restyleChart(name, change)),
+  move: (name, to) => void run(api.moveChart(name, to).then(() => board.select(to))),
   edit: (name) => {
     select(name);
     editor.beginEdit(name);
@@ -1604,6 +1626,7 @@ actions.initActions({
   openNew: () => openWelcome("New board"),
   startNew: (fill) => void startNew(fill),
   addQuestionColumn: () => void addQuestionColumn(),
+  makeChart,
   runColumn,
   toggleSource,
   openTerminalSelected: () => {
