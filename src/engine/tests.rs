@@ -6116,7 +6116,14 @@ async fn dragging_the_handle_goes_on_with_a_pattern() {
     )
     .unwrap();
     let was = e
-        .extend(("A1", "D2"), "D5", Fill::Down, false, Actor::Human)
+        .extend(
+            ("A1", "D2"),
+            "D5",
+            Fill::Down,
+            false,
+            &HashSet::new(),
+            Actor::Human,
+        )
         .unwrap();
     let col = |e: &Engine, c: &str| -> Vec<String> {
         (1..=5).map(|r| value(e, &format!("{c}{r}"))).collect()
@@ -6128,8 +6135,15 @@ async fn dragging_the_handle_goes_on_with_a_pattern() {
     e.restore(&was, Actor::Human).unwrap();
     assert_eq!(col(&e, "A"), ["1", "2", "", "", ""]);
     // With the key held, it repeats instead.
-    e.extend(("A1", "A2"), "A4", Fill::Down, true, Actor::Human)
-        .unwrap();
+    e.extend(
+        ("A1", "A2"),
+        "A4",
+        Fill::Down,
+        true,
+        &HashSet::new(),
+        Actor::Human,
+    )
+    .unwrap();
     assert_eq!(col(&e, "A"), ["1", "2", "1", "2", ""]);
     // Across, on a sheet.
     sheet_of(&mut e, "Notes!A1", "Jan|Feb");
@@ -6138,6 +6152,7 @@ async fn dragging_the_handle_goes_on_with_a_pattern() {
         "Notes!D1",
         Fill::Right,
         false,
+        &HashSet::new(),
         Actor::Human,
     )
     .unwrap();
@@ -6162,15 +6177,29 @@ async fn dragging_formulas_shifts_each_from_its_own_source() {
     )
     .unwrap();
     let was = e
-        .extend(("B1", "B2"), "B5", Fill::Down, false, Actor::Human)
+        .extend(
+            ("B1", "B2"),
+            "B5",
+            Fill::Down,
+            false,
+            &HashSet::new(),
+            Actor::Human,
+        )
         .unwrap();
     assert_eq!(value(&e, "B3"), "30");
     assert_eq!(value(&e, "B4"), "mine", "a verified cell stays");
     assert_eq!(e.content("B5").as_deref(), Some("= {A5} * 10"));
     assert_eq!(was.len(), 2);
     // One formula, as it always was.
-    e.extend(("B1", "B1"), "B2", Fill::Down, false, Actor::Human)
-        .unwrap();
+    e.extend(
+        ("B1", "B1"),
+        "B2",
+        Fill::Down,
+        false,
+        &HashSet::new(),
+        Actor::Human,
+    )
+    .unwrap();
     assert_eq!(e.content("B2").as_deref(), Some("= {A2} * 10"));
 }
 
@@ -6227,4 +6256,84 @@ async fn a_pasted_chart_draws_what_the_first_did() {
     // Ranges of different lengths say so instead of drawing nothing.
     let _ = e.set("E9", "= chart('pie', '', A1:A3, B1:B2)", Actor::Human);
     assert!(format!("{:?}", e.cells["E9"].state).contains("same number of rows"));
+}
+
+/// A total of the top three rows is of whichever rows are there after a sort.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sort_recalculates_what_reads_part_of_it() {
+    let (_d, mut e) = engine();
+    for (n, c) in [("A2", "1"), ("A3", "2"), ("A4", "30"), ("A5", "40")] {
+        e.set(n, c, Actor::Human).unwrap();
+    }
+    e.set("C1", "=SUM(A2:A3)", Actor::Human).unwrap();
+    // One that moves with the sort itself.
+    e.set("B5", "=SUM(A2:A3)", Actor::Human).unwrap();
+    assert_eq!(value(&e, "C1"), "3");
+    let moves = e.sort_rows(None, 1, 2, 5, true, Actor::Human).unwrap();
+    assert_eq!(
+        (value(&e, "C1"), value(&e, "B2")),
+        ("70".into(), "70".into())
+    );
+    let back: Vec<(u32, u32)> = moves.iter().map(|&(from, to)| (to, from)).collect();
+    e.move_rows(None, &back, Actor::Human).unwrap();
+    assert_eq!((value(&e, "C1"), value(&e, "B5")), ("3".into(), "3".into()));
+}
+
+/// A blank cell is the same to a chart whether or not it once held something.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chart_treats_blanks_alike() {
+    let (_d, mut e) = engine();
+    e.set("B4", "High", Actor::Human).unwrap();
+    e.set("B6", "Low", Actor::Human).unwrap();
+    e.set("D1", "= chart('bar', '', B4:B6)", Actor::Human)
+        .unwrap();
+    let never = e.chart("D1").unwrap();
+    assert_eq!(
+        never.labels,
+        ["High", "Low"],
+        "High is an answer, not a heading"
+    );
+    e.set("B5", "x", Actor::Human).unwrap();
+    e.set("B5", "", Actor::Human).unwrap();
+    assert_eq!(e.chart("D1").unwrap(), never);
+}
+
+/// Rows a filter hides keep what they hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn filling_and_pasting_pass_over_hidden_rows() {
+    let (_d, mut e) = engine();
+    let hidden = HashSet::from([3, 5]);
+    for (n, c) in [("A2", "1"), ("A3", "x"), ("A4", "2"), ("A5", "y")] {
+        e.set(n, c, Actor::Human).unwrap();
+    }
+    e.extend(("A2", "A4"), "A7", Fill::Down, false, &hidden, Actor::Human)
+        .unwrap();
+    let column = |e: &Engine, c: &str| -> Vec<String> {
+        (2..=7).map(|r| value(e, &format!("{c}{r}"))).collect()
+    };
+    assert_eq!(column(&e, "A"), ["1", "x", "2", "y", "3", "4"]);
+    for r in [3, 5] {
+        e.set(&format!("B{r}"), "keep", Actor::Human).unwrap();
+    }
+    e.set("B2", "=A2*10", Actor::Human).unwrap();
+    e.fill_shown("B2", "B7", Fill::Down, &hidden, Actor::Human)
+        .unwrap();
+    assert_eq!(column(&e, "B"), ["10", "keep", "20", "keep", "30", "40"]);
+    // One cell takes the nearest row above that shows.
+    e.set("C2", "a", Actor::Human).unwrap();
+    e.set("C3", "b", Actor::Human).unwrap();
+    e.fill_shown("C4", "C4", Fill::Down, &hidden, Actor::Human)
+        .unwrap();
+    assert_eq!(value(&e, "C4"), "a");
+    // Rows copied from under a filter land together, each reading its own row.
+    let block: Vec<Vec<Option<String>>> = [2, 4, 6]
+        .iter()
+        .map(|r| vec![Some(format!("=A{r}*10"))])
+        .collect();
+    e.paste_rows("D2", "B2", Some(&[2, 4, 6]), &block, Actor::Human)
+        .unwrap();
+    let sources: Vec<String> = (2..=4)
+        .map(|r| e.content(&format!("D{r}")).unwrap())
+        .collect();
+    assert_eq!(sources, ["=C2*10", "=C3*10", "=C4*10"]);
 }

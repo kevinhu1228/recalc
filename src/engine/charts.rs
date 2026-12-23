@@ -50,8 +50,10 @@ impl Engine {
         let name = self.qualify(written, host);
         let (base, meta) = expr::split_meta(&name);
         let Some(cell) = self.cells.get(base) else {
+            // As a cell typed in and cleared: blank either way.
             return Item {
                 name,
+                typed: true,
                 ..Item::default()
             };
         };

@@ -612,7 +612,7 @@ globalThis.runSelectionReply = null;
 // Fill down over the block.
 listeners.menu({ payload: "edit.fill_down" });
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "fill")?.args, { from: "C2", to: "C3", dir: "down" });
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "fill")?.args, { from: "C2", to: "C3", dir: "down", hidden: [] });
 
 // Delete a block; Backspace on one cell.
 listeners.menu({ payload: "edit.delete" });
@@ -648,7 +648,7 @@ pasteEv.clipboardData = { getData: (t) => clip[t] };
 doc.dispatchEvent(pasteEv);
 await tick();
 const pasted = calls.findLast((c) => c.cmd === "paste_cells");
-assert.deepStrictEqual(pasted.args, { at: "E5", origin: "B2", sheet: null, block: [["41"], ["= {B2} * 2"]] }, "internal paste moves sources");
+assert.deepStrictEqual(pasted.args, { at: "E5", origin: "B2", sheet: null, block: [["41"], ["= {B2} * 2"]], rows: [2, 3] }, "internal paste moves sources");
 const foreign = new window.Event("paste", { bubbles: true, cancelable: true });
 foreign.clipboardData = { getData: () => "x\ty\n1\t2" };
 doc.dispatchEvent(foreign);

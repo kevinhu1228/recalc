@@ -223,9 +223,21 @@ class Board {
     return rect(active, end ?? active);
   }
 
-  /** Every name in the selection: the rectangle, or the one named cell. */
+  /** Whether a filter keeps a row out of view. */
+  rowHidden: (row: number) => boolean = () => false;
+
+  /** The rows from `first` to `last` that a filter hides. */
+  hiddenRows(first: number, last: number): number[] {
+    const out: number[] = [];
+    for (let row = first; row <= last; row++) if (this.rowHidden(row)) out.push(row);
+    return out;
+  }
+
+  /** Every name in the selection: the rectangle, or the one named cell. Rows a
+   * filter hides aren't part of a rectangle: nothing happens to what can't be seen. */
   selectedNames(): string[] {
     const r = this.selectionRect();
+    if (r && this.selection.end) return rectNames(r).filter((n) => !this.rowHidden(a1Coord(n)![1]));
     if (r) return rectNames(r);
     return this.selection.active ? [this.selection.active] : [];
   }

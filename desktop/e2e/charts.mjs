@@ -238,6 +238,55 @@ await check("a slow click on a chart's button lands though its cells change unde
   await until(async () => (await source(app, "E2")).includes('"line"'), { what: "the line", timeout: 4000 });
 });
 
+await check("rows a filter hides are left alone", async (app) => {
+  const { page } = app;
+  const column = async (c) => {
+    const { cells } = await app.call("get_board");
+    return [2, 3, 4, 5, 6].map((r) => cells.find((x) => x.name === c + r)?.value ?? "").join(",");
+  };
+  await app.call("paste_text", { at: "A1", text: "Team\tN\tNote\nred\t1\ta\nblue\t8\tb\nred\t2\tc\nblue\t9\td\nred\t7\te" });
+  await cell(page, "A2").click();
+  await app.menu("view.filter_value");
+  await until(async () => (await cell(page, "B3").count()) === 0, { what: "the blue rows to hide" });
+  await cell(page, "C2").click();
+  await cell(page, "C6").click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Delete");
+  await until(async () => (await column("C")) === ",b,,d,", { what: "only the rows on show to clear" });
+  await cell(page, "B2").click();
+  await cell(page, "B4").click({ modifiers: ["Shift"] });
+  const grip = await page.locator("#fill-handle").boundingBox();
+  const to = await cell(page, "B6").boundingBox();
+  await page.mouse.move(grip.x + 3, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 20, to.y + 8, { steps: 5 });
+  await page.mouse.up();
+  await until(async () => (await column("B")) === "1,8,2,9,3", { what: "the pattern to go on down the rows on show" });
+  // Another sheet starts without the filter, and without saying it has one.
+  await app.call("sheet_edit", { action: "add", name: "Two", to: null, index: null });
+  await page.getByText("Two", { exact: true }).first().click();
+  await until(async () => !(await page.locator("body").innerText()).includes("Showing A = red"), { what: "the filter to end" });
+});
+
+await check("typing over a chart keeps it and says how to replace it", async (app) => {
+  const { page } = app;
+  await app.call("paste_text", { at: "A1", text: "M\tN\na\t1\nb\t2" });
+  const at = await app.call("new_chart", { from: "A1", to: "B3" });
+  await page.waitForSelector(".chart");
+  await page.locator(".chart").first().click({ position: { x: 60, y: 120 } });
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await until(async () => (await page.locator("body").innerText()).includes("This cell holds a chart"), { what: "the reason" });
+  const kept = (await app.call("get_board")).cells.find((c) => c.name === at);
+  assert.equal(kept.state, "ok");
+  assert.ok(kept.chart);
+  // A cell under the chart shows no fill handle through it.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await until(async () => page.locator("#fill-handle").isHidden(), { what: "the handle to stay under the chart" });
+  await cell(page, "A2").click();
+  await until(async () => page.locator("#fill-handle").isVisible(), { what: "the handle beside it" });
+});
+
 await check("numbers of any size draw, and the axis tells them apart", async (app) => {
   await put(app, "A1", "k|v\na|1e308\nb|-1e308\nc|0");
   await put(app, "B10", "v\n0.0000001\n0.0000002");

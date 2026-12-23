@@ -65,11 +65,11 @@ export const setCell = (name: string, content: string) =>
 export const editComputed = (name: string, typed: string) =>
   invoke<void>("edit_computed", { name, typed });
 export const deleteCells = (names: string[]) => invoke<string[]>("delete_cells", { names });
-export const fill = (from: string, to: string, dir: "down" | "right") =>
-  invoke<void>("fill", { from, to, dir });
-/** The fill handle, dragged from `from`:`to` out to `end`. */
-export const extend = (from: string, to: string, end: string, dir: "down" | "right", copy: boolean) =>
-  invoke<void>("extend", { from, to, end, dir, copy });
+export const fill = (from: string, to: string, dir: "down" | "right", hidden: number[]) =>
+  invoke<void>("fill", { from, to, dir, hidden });
+/** The fill handle, dragged from `from`:`to` out to `end`. Rows in `hidden` are passed over. */
+export const extend = (from: string, to: string, end: string, dir: "down" | "right", copy: boolean, hidden: number[]) =>
+  invoke<void>("extend", { from, to, end, dir, copy, hidden });
 /** Chart the cells; the cell the chart is in, by its full name. */
 export const newChart = (from: string, to: string) => invoke<string>("new_chart", { from, to });
 export const restyleChart = (name: string, change: { kind?: ChartKind; title?: string; size?: [number, number] }) =>
@@ -81,8 +81,8 @@ export const pasteText = (at: string, text: string) =>
 export const pasteValues = (at: string, block: Array<Array<string | null>>) =>
   invoke<number>("paste_values", { at, block });
 /** `origin` is on `sheet`, which needn't be shown any more. */
-export const pasteCells = (at: string, origin: string, sheet: string | null, block: Array<Array<string | null>>) =>
-  invoke<number>("paste_cells", { at, origin, sheet, block });
+export const pasteCells = (at: string, origin: string, sheet: string | null, block: Array<Array<string | null>>, rows: number[]) =>
+  invoke<number>("paste_cells", { at, origin, sheet, block, rows });
 export const trigger = (name: string) => invoke<void>("trigger", { name });
 export const stop = (name: string) => invoke<boolean>("stop", { name });
 export const stopAll = () => invoke<number>("stop_all");

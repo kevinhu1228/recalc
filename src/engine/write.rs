@@ -37,15 +37,32 @@ impl Engine {
         block: &[Vec<Option<String>>],
         by: Actor,
     ) -> Result<Vec<Was>> {
+        self.paste_rows(at, origin, None, block, by)
+    }
+
+    /// `paste_sources` for rows that weren't next to each other when copied, as
+    /// under a filter: `rows` is the row each came from.
+    pub fn paste_rows(
+        &mut self,
+        at: &str,
+        origin: &str,
+        rows: Option<&[u32]>,
+        block: &[Vec<Option<String>>],
+        by: Actor,
+    ) -> Result<Vec<Was>> {
         // Copied from any sheet; unqualified references then mean the
         // destination's sheet, as in Excel.
         let (Some((sheet, c0, r0)), Some((from, oc, or))) = (cell_coord(at), cell_coord(origin))
         else {
             bail!("paste needs A1 anchors, got {at:?} from {origin:?}");
         };
-        let (dc, dr) = (i64::from(c0) - i64::from(oc), i64::from(r0) - i64::from(or));
+        let dc = i64::from(c0) - i64::from(oc);
         let mut entries = Vec::new();
         for (r, row) in block.iter().enumerate() {
+            let came_from = rows
+                .and_then(|rows| rows.get(r).copied())
+                .unwrap_or(or + r as u32);
+            let dr = i64::from(r0) + r as i64 - i64::from(came_from);
             for (c, content) in row.iter().enumerate() {
                 let Some(content) = content else {
                     continue;

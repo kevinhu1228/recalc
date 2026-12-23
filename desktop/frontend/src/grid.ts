@@ -130,6 +130,7 @@ export function setLayout(patch: Partial<Layout>) {
 
 export function setRowFilter(f: ((row: number) => boolean) | null) {
   rowFilter = f;
+  board.rowHidden = (row) => !!f && row > layout.frozenRows && !f(row);
   renderGrid(null);
 }
 
@@ -333,6 +334,17 @@ function chartCorner(x: number, y: number, but: string): string {
     }
   }
   return but;
+}
+
+/** Whether a chart covers the bottom right corner of a cell's box. */
+function underChart(box: { x: number; y: number; w: number; h: number }): boolean {
+  const [x, y] = [box.x + box.w, box.y + box.h];
+  for (const c of board.cells.values()) {
+    if (!c.chart) continue;
+    const b = chartBox(c.name, c.chart.size ?? USUAL_SIZE);
+    if (x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h) return true;
+  }
+  return false;
 }
 
 /** The size of a chart at `name` dragged out to (x, y). */
@@ -597,7 +609,8 @@ function cellEl(col: number, row: number, x: number, y: number): HTMLElement {
 function placeFillHandle(selRect: [number, number, number, number] | null) {
   const h = $("fill-handle");
   const chart = !!board.active?.chart && !board.selection.end;
-  const box = selRect && !refDrag && !chart ? cellBox(a1Name(selRect[2], selRect[3])) : null;
+  const at = selRect && !refDrag && !chart ? cellBox(a1Name(selRect[2], selRect[3])) : null;
+  const box = at && !underChart(at) ? at : null;
   if (!box) {
     h.hidden = true;
     return;

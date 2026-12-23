@@ -392,6 +392,7 @@ async fn fill(
     from: String,
     to: String,
     dir: String,
+    hidden: Option<std::collections::HashSet<u32>>,
 ) -> Result<(), String> {
     let dir = match dir.as_str() {
         "down" => Fill::Down,
@@ -401,7 +402,7 @@ async fn fill(
     let mut board = state.lock();
     let changed = board
         .engine
-        .fill(&from, &to, dir, Actor::Human)
+        .fill_shown(&from, &to, dir, &hidden.unwrap_or_default(), Actor::Human)
         .map_err(|e| e.to_string())?;
     board.record_edits(changed);
     board::emit_changes(&app, &mut board);
@@ -409,7 +410,9 @@ async fn fill(
 }
 
 /// The fill handle dragged from the selection `from`:`to` out to `end`: goes
-/// on with the pattern, or with `copy` repeats the cells.
+/// on with the pattern, or with `copy` repeats the cells. Rows in `hidden` are
+/// left alone.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn extend(
     app: AppHandle,
@@ -419,6 +422,7 @@ async fn extend(
     end: String,
     dir: String,
     copy: bool,
+    hidden: Option<std::collections::HashSet<u32>>,
 ) -> Result<(), String> {
     let dir = match dir.as_str() {
         "down" => Fill::Down,
@@ -428,7 +432,14 @@ async fn extend(
     let mut board = state.lock();
     let changed = board
         .engine
-        .extend((&from, &to), &end, dir, copy, Actor::Human)
+        .extend(
+            (&from, &to),
+            &end,
+            dir,
+            copy,
+            &hidden.unwrap_or_default(),
+            Actor::Human,
+        )
         .map_err(|e| e.to_string())?;
     board.record_edits(changed);
     board::emit_changes(&app, &mut board);
@@ -555,6 +566,7 @@ async fn paste_cells(
     origin: String,
     sheet: Option<String>,
     block: Vec<Vec<Option<String>>>,
+    rows: Option<Vec<u32>>,
 ) -> Result<usize, String> {
     let mut board = state.lock();
     // The sheet the cells were copied from, not the one shown now.
@@ -565,7 +577,7 @@ async fn paste_cells(
     let origin = recalc::model::on_sheet(sheet.as_deref(), &origin);
     let changed = board
         .engine
-        .paste_sources(&at, &origin, &block, Actor::Human)
+        .paste_rows(&at, &origin, rows.as_deref(), &block, Actor::Human)
         .map_err(|e| e.to_string())?;
     let n = changed.len();
     board.record_edits(changed);

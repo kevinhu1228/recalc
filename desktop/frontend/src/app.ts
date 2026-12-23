@@ -24,7 +24,7 @@ let flash: string | null = null;
 // Whether `flash` is a failure (red) or just what a command did.
 let flashIsError = false;
 /** The last block copied here; pasting it back shifts its references. */
-let copied: { origin: string; sheet: string | null; text: string; block: Array<Array<string | null>>; values: Array<Array<string | null>> } | null = null;
+let copied: { origin: string; sheet: string | null; text: string; block: Array<Array<string | null>>; values: Array<Array<string | null>>; rows: number[] } | null = null;
 type Filter = "all" | "flagged" | "unverified" | "errors" | "running";
 let filter: Filter = "all";
 /** Boards whose welcome screen was dismissed this session. */
@@ -175,6 +175,12 @@ function commitEdit(name: string, text: string, move: editor.Move) {
   const looksLikeDef = isDefinition(text);
   const computed = cell?.source != null;
   const unchanged = cell ? (cell.source ?? cell.value) === text : text === "";
+  if (cell?.chart && !unchanged && !looksLikeDef) {
+    // Its cell is out of sight, so a question about it would be too.
+    select(name);
+    oops("This cell holds a chart. Delete it first to type here, or double-click it to edit its formula.");
+    return;
+  }
   // A plain value over a computed cell asks suggest / pin / override instead
   // of dropping the definition.
   const p: Promise<string | null | void> = unchanged
@@ -245,7 +251,7 @@ function deleteSelected() {
 function fillSelection(dir: "down" | "right") {
   const r = board.selectionRect();
   if (!r) return;
-  void run(api.fill(a1Name(r[0], r[1]), a1Name(r[2], r[3]), dir));
+  void run(api.fill(a1Name(r[0], r[1]), a1Name(r[2], r[3]), dir, board.hiddenRows(1, r[3])));
 }
 
 /** Chart what's selected, beside it, and show the chart. */
@@ -717,8 +723,10 @@ function restructure(axis: "rows" | "cols", insert: boolean, after: boolean) {
     return i >= start && i <= end;
   }).length;
   const what = axis === "rows" ? (n === 1 ? `row ${start}` : `rows ${start}–${end}`) : (n === 1 ? `column ${a1Name(start, 1).replace(/1$/, "")}` : `columns ${a1Name(start, 1).replace(/1$/, "")}–${a1Name(end, 1).replace(/1$/, "")}`);
+  const unseen = axis === "rows" ? board.hiddenRows(start, end).length : 0;
+  const hidden = unseen ? `This includes ${unseen} row${unseen === 1 ? "" : "s"} the filter hides. ` : "";
   void chrome
-    .confirm(`Delete ${what}?`, `${filled} cell${filled === 1 ? "" : "s"} will be removed and everything after moves up. References follow their cells, and Undo (⌘Z) puts it all back.`, "Delete")
+    .confirm(`Delete ${what}?`, `${hidden}${filled} cell${filled === 1 ? "" : "s"} will be removed and everything after moves up. References follow their cells, and Undo (⌘Z) puts it all back.`, "Delete")
     .then((yes) => {
       if (yes) void run(api.restructure(axis, at, n, false)).then(() => board.select(a1Name(c0, r0)));
     });
@@ -1060,6 +1068,7 @@ function showSheet(sheet: string | null) {
   if (terminalOpen()) void closeTerminal();
   // A filter belongs to the sheet it was set on.
   filter = "all";
+  valueFilters = new Map();
   grid.setRowFilter(null);
   board.setSheet(sheet);
   grid.loadLayout(ownLayout(sheetLayout()));
@@ -1203,10 +1212,13 @@ function copySelection(e: ClipboardEvent) {
   const names = board.selectedNames();
   if (names.length === 0 || !e.clipboardData) return;
   const lines: string[] = [];
+  const rows: number[] = [];
   const block: Array<Array<string | null>> = [];
   const values: Array<Array<string | null>> = [];
   if (r) {
     for (let row = r[1]; row <= r[3]; row++) {
+      if (r[3] > r[1] && board.rowHidden(row)) continue;
+      rows.push(row);
       const vals: string[] = [];
       const srcs: Array<string | null> = [];
       const whole: Array<string | null> = [];
@@ -1229,7 +1241,7 @@ function copySelection(e: ClipboardEvent) {
   const text = lines.join("\n");
   e.clipboardData.setData("text/plain", text);
   e.preventDefault();
-  copied = { origin: r ? a1Name(r[0], r[1]) : names[0], sheet: board.sheet, text, block, values };
+  copied = { origin: r ? a1Name(r[0], r[1]) : names[0], sheet: board.sheet, text, block, values, rows };
 }
 
 function pasteSelection(e: ClipboardEvent) {
@@ -1239,7 +1251,7 @@ function pasteSelection(e: ClipboardEvent) {
   e.preventDefault();
   const at = a1Name(r[0], r[1]);
   if (copied && copied.text === text) {
-    void run(api.pasteCells(at, copied.origin, copied.sheet, copied.block));
+    void run(api.pasteCells(at, copied.origin, copied.sheet, copied.block, copied.rows));
   } else {
     void run(api.pasteText(at, text));
   }
@@ -1268,10 +1280,11 @@ function copyMarkdown() {
     (board.get(a1Name(col, row))?.value ?? "").replace(/\|/g, "\\|").replace(/\n+/g, " ").trim();
   const rows: string[] = [];
   for (let row = r[1]; row <= r[3]; row++) {
+    if (r[3] > r[1] && board.rowHidden(row)) continue;
     const cells: string[] = [];
     for (let col = r[0]; col <= r[2]; col++) cells.push(cellText(col, row));
     rows.push(`| ${cells.join(" | ")} |`);
-    if (row === r[1]) rows.push(`|${" --- |".repeat(r[2] - r[0] + 1)}`);
+    if (rows.length === 1) rows.push(`|${" --- |".repeat(r[2] - r[0] + 1)}`);
   }
   void run(api.copyText(rows.join("\n"))).then(() => {
     flash = `copied ${r[3] - r[1] + 1} rows as a Markdown table`;
@@ -1514,7 +1527,7 @@ grid.initGrid({
     const from = a1Name(r[0], r[1]);
     const toCo = a1Coord(to)!;
     const dir = toCo[1] > r[3] ? "down" : "right";
-    void run(api.extend(from, a1Name(r[2], r[3]), to, dir, copy)).then(() => board.select(from, to));
+    void run(api.extend(from, a1Name(r[2], r[3]), to, dir, copy, board.hiddenRows(r[1], Math.max(r[3], toCo[1])))).then(() => board.select(from, to));
   },
   restyle: (name, change) => void run(api.restyleChart(name, change)),
   move: (name, to) => void run(api.moveChart(name, to).then(() => board.select(to))),

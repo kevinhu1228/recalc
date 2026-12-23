@@ -83,6 +83,18 @@ impl Engine {
     /// shifting A1 refs. A single-row (or -column) selection fills from the cell
     /// above (or left). Returns undo pairs.
     pub fn fill(&mut self, from: &str, to: &str, dir: Fill, by: Actor) -> Result<Vec<Was>> {
+        self.fill_shown(from, to, dir, &HashSet::new(), by)
+    }
+
+    /// `fill`, passing over the rows a filter hides.
+    pub fn fill_shown(
+        &mut self,
+        from: &str,
+        to: &str,
+        dir: Fill,
+        hidden: &HashSet<u32>,
+        by: Actor,
+    ) -> Result<Vec<Was>> {
         let (Some((sheet, c1, r1)), Some((to_sheet, c2, r2))) = (cell_coord(from), cell_coord(to))
         else {
             bail!("fill needs an A1 range");
@@ -99,29 +111,36 @@ impl Engine {
             Fill::Down => on_sheet(sheet, &a1_name(lane, i)),
             Fill::Right => on_sheet(sheet, &a1_name(i, lane)),
         };
-        let (src_i, first) = if along.0 == along.1 {
-            if along.0 == 1 {
-                bail!("nothing above or left of the selection to fill from");
+        let (lanes, along) = shown(dir, lanes, along, hidden);
+        let (src_i, targets) = match along[..] {
+            [] => return Ok(Vec::new()),
+            [one] => {
+                let before = (1..one)
+                    .rev()
+                    .find(|i| matches!(dir, Fill::Right) || !hidden.contains(i));
+                let Some(before) = before else {
+                    bail!("nothing above or left of the selection to fill from");
+                };
+                (before, vec![one])
             }
-            (along.0 - 1, along.0)
-        } else {
-            (along.0, along.0 + 1)
+            [first, ref rest @ ..] => (first, rest.to_vec()),
         };
 
         let mut changed = Vec::new();
-        let mut was: HashMap<String, Was> = (lanes.0..=lanes.1)
-            .flat_map(|lane| (first..=along.1).map(move |i| (lane, i)))
+        let mut was: HashMap<String, Was> = lanes
+            .iter()
+            .flat_map(|&lane| targets.iter().map(move |&i| (lane, i)))
             .map(|(lane, i)| name_at(lane, i))
             .map(|n| (n.clone(), self.was(&n)))
             .collect();
-        for lane in lanes.0..=lanes.1 {
+        for lane in lanes {
             let source = name_at(lane, src_i);
             let Some(content) = self.content(&source) else {
                 continue; // nothing to fill from in this lane
             };
             // Literals copy verbatim; their text holds no references.
             let is_literal = self.cells[&source].source.is_none();
-            for i in first..=along.1 {
+            for &i in &targets {
                 let target = name_at(lane, i);
                 let shifted = if is_literal {
                     content.clone()
@@ -151,13 +170,14 @@ impl Engine {
     /// the direction `dir`. Each lane goes on with the pattern its cells start
     /// (`series::continues`), unless `copy`; else they repeat, formulas and
     /// prompts with their references shifted. A cell with no format takes its
-    /// source's. Returns undo pairs.
+    /// source's. Rows a filter hides are passed over. Returns undo pairs.
     pub fn extend(
         &mut self,
         (from, to): (&str, &str),
         end: &str,
         dir: Fill,
         copy: bool,
+        hidden: &HashSet<u32>,
         by: Actor,
     ) -> Result<Vec<Was>> {
         let (Some((sheet, c1, r1)), Some((s2, c2, r2)), Some((s3, ec, er))) =
@@ -177,11 +197,18 @@ impl Engine {
             Fill::Down => on_sheet(sheet, &a1_name(lane, i)),
             Fill::Right => on_sheet(sheet, &a1_name(i, lane)),
         };
+        let past_it = (along.1 + 1, last);
+        let (_, targets) = shown(dir, lanes, past_it, hidden);
+        let (lanes, along) = shown(dir, lanes, along, hidden);
+        if along.is_empty() {
+            return Ok(Vec::new());
+        }
         // Read every source before writing: none of them is a target.
         let mut writes: Vec<(String, String, Option<Format>)> = Vec::new();
-        for lane in lanes.0..=lanes.1 {
-            let sources: Vec<Option<&Cell>> = (along.0..=along.1)
-                .map(|i| self.cells.get(&name_at(lane, i)))
+        for lane in lanes {
+            let sources: Vec<Option<&Cell>> = along
+                .iter()
+                .map(|&i| self.cells.get(&name_at(lane, i)))
                 .collect();
             let literals: Option<Vec<&str>> = sources
                 .iter()
@@ -190,20 +217,19 @@ impl Engine {
             let next = literals
                 .filter(|_| !copy)
                 .and_then(|seen| series::continues(&seen));
-            for i in along.1 + 1..=last {
-                let past = (i - along.1) as usize;
-                let place = (past - 1) % sources.len();
+            for (nth, &i) in targets.iter().enumerate() {
+                let place = nth % sources.len();
                 let Some(source) = sources[place] else {
                     continue; // a gap in what's repeated
                 };
                 let content = match (&next, &source.source) {
-                    (Some(next), _) => match next(past) {
+                    (Some(next), _) => match next(nth + 1) {
                         Some(content) => content,
                         None => break, // the pattern ends
                     },
                     (None, None) => source.value.clone(),
                     (None, Some(src)) => {
-                        let by = i64::from(i) - i64::from(along.0) - place as i64;
+                        let by = i64::from(i) - i64::from(along[place]);
                         match dir {
                             Fill::Down => shift_refs(src, 0, by),
                             Fill::Right => shift_refs(src, by, 0),
@@ -393,9 +419,9 @@ impl Engine {
 
     /// `cell_map` sends an index to its new one (None = removed); `corner_map`
     /// does the same for a range corner, given whether it is the far edge (see
-    /// `remap_refs`). Cells in `stay` keep their
-    /// address. Refused while anything runs or has a live session, since
-    /// a moved cell's result, or its session, would be left at the old address.
+    /// `remap_refs`). Cells in `stay` keep their address. Refused while anything
+    /// runs or has a live session, since a moved cell's result, or its session,
+    /// would be left at the old address.
     pub(super) fn restructure(
         &mut self,
         sheet: Option<&str>,
@@ -516,6 +542,13 @@ impl Engine {
             .map(|(_, c)| (c, self.cells.get(&c.name)))
             .collect();
         self.store.put_many(&puts)?;
+        // What each address that lost or took a cell read as.
+        let told = |c: Option<&Cell>| c.map(|c| (c.value.clone(), c.state.clone()));
+        let read_as: HashMap<String, _> = moves
+            .iter()
+            .flat_map(|(old, new)| [old, new])
+            .map(|n| (n.clone(), told(self.cells.get(n))))
+            .collect();
         // Rebuild the mirror from the plan; every address is fresh.
         let mut old_names: Vec<String> = self.cells.keys().cloned().collect();
         old_names.append(&mut gone);
@@ -528,11 +561,21 @@ impl Engine {
         self.run_gen.clear();
         self.watch_dirty = true;
         // Formulas and commands whose references moved recompute, so a lost row
-        // or `{#REF!}` shows; agent cells don't re-run.
+        // or `{#REF!}` shows. So do those that read other rows in the same
+        // place, as a sum of the top three does after a sort. Agent cells don't
+        // re-run.
+        let other: Vec<String> = read_as
+            .into_iter()
+            .filter(|(n, was)| told(self.cells.get(n)) != *was)
+            .map(|(n, _)| n)
+            .collect();
+        let mut seen = HashSet::new();
         let roots: Vec<String> = removed
             .rewritten
             .iter()
             .map(|w| w.after.clone())
+            .chain(other.iter().flat_map(|n| self.dependents_of(n)))
+            .filter(|n| seen.insert(n.clone()))
             .filter(|n| {
                 matches!(
                     self.cells.get(n).map(|c| c.kind),
@@ -544,6 +587,21 @@ impl Engine {
             self.recompute(roots)?;
         }
         Ok(removed)
+    }
+}
+
+/// The lanes and places of a fill, without the rows in `hidden`.
+fn shown(
+    dir: Fill,
+    lanes: (u32, u32),
+    along: (u32, u32),
+    hidden: &HashSet<u32>,
+) -> (Vec<u32>, Vec<u32>) {
+    let every = |(from, to): (u32, u32)| (from..=to).collect();
+    let rows = |(from, to): (u32, u32)| (from..=to).filter(|r| !hidden.contains(r)).collect();
+    match dir {
+        Fill::Down => (every(lanes), rows(along)),
+        Fill::Right => (rows(lanes), every(along)),
     }
 }
 
