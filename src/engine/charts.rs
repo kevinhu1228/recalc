@@ -62,7 +62,7 @@ impl Engine {
         Item {
             typed: cell.kind == CellKind::Literal,
             pending: waiting || (value.is_empty() && cell.kind == CellKind::AgentCall),
-            value: if waiting || value == expr::FAILED {
+            value: if waiting || value == expr::FAILED || value.starts_with(expr::BROKEN) {
                 String::new()
             } else {
                 value

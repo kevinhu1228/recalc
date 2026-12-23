@@ -134,6 +134,10 @@ impl Engine {
             return String::new();
         };
         match meta {
+            // A formula in error has no value, though the cell keeps the last.
+            None if c.failed_formula().is_some() => {
+                expr::broken_by(name, c.failed_formula().unwrap_or_default())
+            }
             // A computed cell with no answer yet, or none because its run
             // failed: the formula reads it as blank, except as a number.
             None if c.kind != CellKind::Literal && c.value.is_empty() => match c.state {

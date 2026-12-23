@@ -16,7 +16,7 @@ import * as api from "./tauri.js";
 import * as tabs from "./tabs.js";
 import { closeTerminal, terminalOpen } from "./terminal.js";
 import type { Cell, Format, Snapshot } from "./types.js";
-import { costLabel, isAnswer, isDefinition, isRunnable, stateKind } from "./types.js";
+import { costLabel, isAnswer, isDefinition, isRunnable, shownValue, stateKind } from "./types.js";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -1224,9 +1224,9 @@ function copySelection(e: ClipboardEvent) {
       const whole: Array<string | null> = [];
       for (let col = r[0]; col <= r[2]; col++) {
         const c = board.get(a1Name(col, row));
-        vals.push(c ? c.value.replace(/\t/g, " ").replace(/\n/g, " ") : "");
+        vals.push(c ? shownValue(c).replace(/\t/g, " ").replace(/\n/g, " ") : "");
         srcs.push(c ? (c.source ?? c.value) : null);
-        whole.push(c ? c.value : null);
+        whole.push(c ? shownValue(c) : null);
       }
       lines.push(vals.join("\t"));
       block.push(srcs);
@@ -1234,9 +1234,9 @@ function copySelection(e: ClipboardEvent) {
     }
   } else {
     const c = board.get(names[0]);
-    lines.push(c?.value ?? "");
+    lines.push(c ? shownValue(c) : "");
     block.push([c ? (c.source ?? c.value) : null]);
-    values.push([c ? c.value : null]);
+    values.push([c ? shownValue(c) : null]);
   }
   const text = lines.join("\n");
   e.clipboardData.setData("text/plain", text);
@@ -1276,8 +1276,9 @@ function pasteValues() {
 function copyMarkdown() {
   const r = board.selectionRect();
   if (!r) return;
+  const shown = (c: Cell | undefined) => (c ? shownValue(c) : "");
   const cellText = (col: number, row: number) =>
-    (board.get(a1Name(col, row))?.value ?? "").replace(/\|/g, "\\|").replace(/\n+/g, " ").trim();
+    shown(board.get(a1Name(col, row))).replace(/\|/g, "\\|").replace(/\n+/g, " ").trim();
   const rows: string[] = [];
   for (let row = r[1]; row <= r[3]; row++) {
     if (r[3] > r[1] && board.rowHidden(row)) continue;

@@ -752,11 +752,11 @@ export function cellFace(td: HTMLElement, cell: Cell) {
     currency: cell.format?.currency,
     ratio: cell.format?.ratio,
   });
-  // The error shows on the face only when there is no last value; otherwise in the hover card.
+  // The error shows on the face when there's no last value, or when that says
+  // nothing any more, as a formula's; otherwise in the hover card.
   const err = errorMsg(cell.state);
-  // A chart's last value says nothing once its formula is wrong; the error does.
-  const noChart = err !== null && /^\s*=\s*chart\s*\(/i.test(cell.source ?? "");
-  val.textContent = (noChart ? "" : shown) || (err !== null ? `error: ${firstLine(err)}` : stateFallback(k));
+  const old = err !== null && cell.kind === "expr";
+  val.textContent = (old ? "" : shown) || (err !== null ? `error: ${firstLine(err)}` : stateFallback(k));
   // The stylesheet labels never-run agents; the value stays empty.
   if (!val.textContent && neverRun(cell)) {
     td.classList.add("unrun");
@@ -856,7 +856,7 @@ function fillCard(card: HTMLElement, notes: string[], cell: Cell) {
     n.textContent = notes.join("\n");
     card.appendChild(n);
   }
-  if (!cell.value) return;
+  if (!cell.value || (cell.kind === "expr" && errorMsg(cell.state) !== null)) return;
   const v = document.createElement("div");
   // Truncated: laying out a whole log on hover stalls the window.
   const text = cell.value.length > 4000 ? `${cell.value.slice(0, 4000)}…` : cell.value;

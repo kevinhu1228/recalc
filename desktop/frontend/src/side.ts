@@ -11,7 +11,7 @@ import { board } from "./state.js";
 import * as api from "./tauri.js";
 import { DRIVER_ID, attachDriver, closeTerminal, driverViewOpen, showTerminal } from "./terminal.js";
 import type { Cell } from "./types.js";
-import { actorShort, agentChoice, agentProduct, API_PRICES, costLabel, elapsedLabel, errorMsg, firstLineOf, isRunnable, permissionAsk, permissionRisks, sessionWord, stateKind } from "./types.js";
+import { actorShort, agentChoice, agentProduct, API_PRICES, costLabel, elapsedLabel, errorMsg, firstLineOf, isRunnable, passedOn, permissionAsk, permissionRisks, sessionWord, stateKind } from "./types.js";
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -637,7 +637,7 @@ function allNeeds(): Need[] {
       });
     }
     const err = errorMsg(c.state);
-    if (err !== null) out.push({ kind: "error", cell: c, text: err, since: c.provenance.at });
+    if (err !== null && !passedOn(c)) out.push({ kind: "error", cell: c, text: err, since: c.provenance.at });
     if (c.cite?.found === false && c.mark?.kind !== "verified") {
       out.push({ kind: "cite", cell: c, text: `quoted passage isn't in ${c.cite.file}`, since: c.cite.at });
     }

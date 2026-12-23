@@ -868,6 +868,22 @@ fn first_line(s: &str) -> String {
 }
 
 impl Cell {
+    /// Why this formula has no value now, though it keeps the last it had.
+    pub fn failed_formula(&self) -> Option<&str> {
+        match &self.state {
+            CellState::Error(why) if self.kind == CellKind::Expr => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Its value as the grid shows it: for a formula in error, the error.
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
+        match self.failed_formula() {
+            Some(why) => format!("error: {why}").into(),
+            None => self.value.as_str().into(),
+        }
+    }
+
     /// A blank literal; callers set the fields that differ.
     pub fn new(name: &str) -> Cell {
         Cell {

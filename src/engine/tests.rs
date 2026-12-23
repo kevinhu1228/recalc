@@ -5636,7 +5636,7 @@ async fn excel_formulas_follow_their_cells() {
     assert!(matches!(&e.cells["B2"].state, CellState::Error(m) if m.contains("deleted")));
 }
 
-/// A cell in error still shows its last good value, but IFERROR knows.
+/// IFERROR knows a formula or agent that went wrong, whatever the cell keeps.
 #[tokio::test]
 async fn iferror_sees_a_cell_that_went_wrong() {
     let (_d, mut e) = engine_with_agents("[agents]\nmine = \"exit 1\"\n");
@@ -6336,4 +6336,68 @@ async fn filling_and_pasting_pass_over_hidden_rows() {
         .map(|r| e.content(&format!("D{r}")).unwrap())
         .collect();
     assert_eq!(sources, ["=C2*10", "=C3*10", "=C4*10"]);
+}
+
+/// An error reaches everything worked out from it, and goes when it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_formula_in_error_is_never_a_number() {
+    let (_d, mut e) = engine();
+    for (n, c) in [
+        ("A1", "10"),
+        ("A2", "5"),
+        ("A3", "x"),
+        ("B1", "=A1/A2"),
+        ("B2", "=A1*2"),
+        ("C1", "=SUM(B1:B2)"),
+        ("C2", "=C1+1"),
+        ("C3", "=IFERROR(C1, \"none\")"),
+        ("C4", "=IF(A3=\"x\", B2, B1)"),
+        ("D1", "=COUNTIF(B1:B2, \">3\")"),
+        ("D2", "=COUNTNUMBERS(B1:B2)"),
+        ("D3", "=SUMIF(B1:B2, \">3\")"),
+        ("D4", "=SUMIFS(B1:B2, A1:A2, 5)"),
+        ("D5", "=SUMIFS(B1:B2, A1:A2, 10)"),
+        ("D6", "=INDEX(B1:B2, 2)"),
+        ("D7", "=INDEX(B1:B2, 1)"),
+        ("D8", "=XLOOKUP(20, B1:B2, A1:A2)"),
+        ("D9", "=ISBLANK(B1)"),
+        ("E1", "= max(B1:B2)"),
+        ("E2", "= B1 & \" each\""),
+        ("E3", "= count(B1:B2)"),
+        ("E4", "=SUMPRODUCT(A1:A2, B1:B2)"),
+        ("E5", "=ISERROR(C2)"),
+        ("F1", "= chart('bar', '', B1:B2)"),
+    ] {
+        e.set(n, c, Actor::Human).unwrap();
+    }
+    let all = |e: &Engine| -> Vec<String> {
+        let mut all: Vec<String> = e
+            .all_cells()
+            .map(|c| format!("{} {}", c.name, c.shown()))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = all(&e);
+    assert_eq!(value(&e, "C1"), "22");
+    e.set("A2", "0", Actor::Human).unwrap();
+    let why = |n: &str| e.cells[n].failed_formula().unwrap_or("fine").to_string();
+    assert_eq!(why("B1"), "division by zero");
+    for n in ["C1", "C2", "D5", "D7", "E1", "E2", "E4"] {
+        assert_eq!(why(n), "from B1: division by zero", "{n}");
+    }
+    let fine = |n: &str| {
+        assert_eq!(why(n), "fine", "{n}");
+        value(&e, n)
+    };
+    assert_eq!(fine("C3"), "none");
+    assert_eq!(fine("C4"), "20", "the branch not taken doesn't matter");
+    assert_eq!((fine("D1"), fine("D2")), ("1".into(), "1".into()));
+    assert_eq!((fine("D3"), fine("D6")), ("20".into(), "20".into()));
+    assert_eq!((fine("D4"), fine("D8")), ("0".into(), "0".into()));
+    assert_eq!((fine("D9"), fine("E3")), ("false".into(), "2".into()));
+    assert_eq!(fine("E5"), "true");
+    assert_eq!(e.chart("F1").unwrap().series[0].values, [Some(20.0)]);
+    e.set("A2", "5", Actor::Human).unwrap();
+    assert_eq!(all(&e), before, "and it all comes back");
 }

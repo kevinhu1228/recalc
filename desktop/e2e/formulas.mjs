@@ -290,6 +290,28 @@ await check("formulas typed as in Excel: capitals, bare ranges, what's offered, 
   }
 });
 
+await check("a formula in error shows it, and so does what reads it, until it's put right", async () => {
+  const app = await start();
+  const { page } = app;
+  try {
+    const face = async (n) => (await cell(page, n).innerText()).trim();
+    for (const [n, c] of [["D2", "=C2/A2"], ["D3", "=C3/A3"], ["D5", "=SUM(D2:D3)"], ["D6", '=IFERROR(D5, "check")']]) await app.call("set_cell", { name: n, content: c });
+    await until(async () => (await face("D5")) === "20.05", { what: "the total" });
+    await app.call("set_cell", { name: "A3", content: "0" });
+    await until(async () => (await face("D3")) === "error: division by zero", { what: "the error in place of the old number" });
+    assert.equal(await face("D5"), "error: from D3: division by zero");
+    assert.equal(await face("D6"), "check");
+    // One thing to put right, not one for every formula it reaches.
+    await until(async () => (await page.locator("body").innerText()).includes("1 needs you"), { what: "one cell in Needs You" });
+    await cell(page, "D5").click();
+    await until(async () => (await page.locator("#inspector-body .dep").allInnerTexts()).some((t) => t.includes("D3 = error: division by zero")), { what: "the input named" });
+    await app.call("set_cell", { name: "A3", content: "20" });
+    await until(async () => (await face("D5")) === "20.05" && (await face("D6")) === "20.05", { what: "the total back" });
+  } finally {
+    await app.close();
+  }
+});
+
 const failed = results.filter(([, r]) => r !== "ok").length;
 console.log(`\n${results.length - failed} of ${results.length} passed`);
 process.exit(failed ? 1 : 0);

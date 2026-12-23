@@ -146,7 +146,10 @@ static XL: &[Xl] = table! {
         for i in 0..c.args.len() { odd ^= c.flag(i)?; }
         Ok(Val::bool(odd))
     };
-    "isblank", "isblank(cell)", "whether a cell is empty", 1, 1, |c| Ok(Val::bool(c.val(0)?.blank()));
+    "isblank", "isblank(cell)", "whether a cell is empty", 1, 1, |c| match c.val(0) {
+        Err(e) if e == WAITING => Err(e),
+        v => Ok(Val::bool(v.is_ok_and(|v| v.blank()))),
+    };
     "isnumber", "isnumber(value)", "whether it's a number or a date", 1, 1, |c| Ok(Val::bool(c.tried(0).is_ok_and(|v| c_number(&v).is_some())));
     "istext", "istext(value)", "whether it's text", 1, 1, |c| {
         Ok(Val::bool(c.tried(0).is_ok_and(|v| {
@@ -252,7 +255,7 @@ static XL: &[Xl] = table! {
         let (sep, skip) = (c.text(0)?, c.flag(1)?);
         let mut parts = Vec::new();
         for i in 2..c.args.len() {
-            parts.extend(c.range(i)?.cells.iter().filter(|v| !(skip && v.blank())).map(Val::display));
+            parts.extend(c.range(i)?.cells.iter().filter(|v| !(skip && v.blank())).cloned().map(|v| Ok(v.sound()?.display())).collect::<Result<Vec<_>, String>>()?);
         }
         Ok(Val::Str(parts.join(&sep)))
     };
@@ -399,7 +402,9 @@ impl Call<'_> {
     fn val(&self, i: usize) -> Result<Val, String> {
         match self.args.get(i) {
             Some(Arg::Expr(ast)) => eval_val(ast, self.lookup),
-            Some(Arg::Range(r)) if r.cells.len() == 1 => Ok(Val::of((self.lookup)(&r.cells[0]))),
+            Some(Arg::Range(r)) if r.cells.len() == 1 => {
+                Val::of((self.lookup)(&r.cells[0])).sound()
+            }
             Some(Arg::Range(r)) => Err(format!(
                 "{} is a range where one cell is wanted",
                 Tok::Range(r.clone()).shown()
@@ -526,13 +531,14 @@ impl Call<'_> {
         }
     }
 
-    /// The cells of a range, a named range, or one value.
+    /// The cells of a range, a named range, or one value. Formulas in error
+    /// are `Val::Broken`: what uses their value says so with `sound`.
     fn range(&self, i: usize) -> Result<Grid, String> {
         let read = |r: &Range| Grid {
             cells: r
                 .cells
                 .iter()
-                .map(|n| Val::Str(plain((self.lookup)(n))))
+                .map(|n| Val::of(plain((self.lookup)(n))))
                 .collect(),
             cols: r.cols,
         };
@@ -543,7 +549,7 @@ impl Call<'_> {
                 match Range::named(&v) {
                     Some(r) => read(&r),
                     None => Grid {
-                        cells: vec![Val::Str(v)],
+                        cells: vec![Val::of(v)],
                         cols: 1,
                     },
                 }
@@ -557,7 +563,7 @@ impl Call<'_> {
 
     /// The numbers in a range; what isn't one is skipped.
     fn range_nums(&self, i: usize) -> Result<Vec<f64>, String> {
-        Ok(self.range(i)?.cells.iter().filter_map(Val::num).collect())
+        numbers(self.range(i)?.cells)
     }
 
     /// The numbers in every argument from `from` on.
@@ -586,12 +592,13 @@ impl Call<'_> {
         if keep.len() != values.len() {
             return Err("the ranges differ in size".into());
         }
-        Ok(values
-            .iter()
-            .zip(keep)
-            .filter(|(_, k)| *k)
-            .filter_map(|(v, _)| v.num())
-            .collect())
+        numbers(
+            values
+                .into_iter()
+                .zip(keep)
+                .filter(|(_, k)| *k)
+                .map(|(v, _)| v),
+        )
     }
 
     /// Which places meet every range's criterion, from argument `from` on.
@@ -667,8 +674,22 @@ impl Call<'_> {
         if !self.given(i) {
             return Ok(Vec::new());
         }
-        Ok(self.range(i)?.cells.iter().filter_map(Val::date).collect())
+        let days = self.range(i)?.cells.into_iter().map(Val::sound);
+        Ok(days
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .filter_map(Val::date)
+            .collect())
     }
+}
+
+/// The numbers among `cells`; what isn't one is skipped, but not an error.
+fn numbers(cells: impl IntoIterator<Item = Val>) -> Result<Vec<f64>, String> {
+    let mut out = Vec::new();
+    for v in cells {
+        out.extend(v.sound()?.num());
+    }
+    Ok(out)
 }
 
 /// A number, or a date as its serial number: what Excel's ISNUMBER means.
@@ -709,23 +730,16 @@ fn averageif(c: &Call) -> Result<Val, String> {
         return Err("the ranges differ in size".into());
     }
     let wants = Criterion::new(&c.val(1)?);
-    let nums: Vec<f64> = cells
-        .iter()
-        .zip(&values)
-        .filter(|(v, _)| wants.met(v))
-        .filter_map(|(_, n)| n.num())
-        .collect();
-    mean(&nums)
+    let beside = cells.iter().zip(values).filter(|(v, _)| wants.met(v));
+    mean(&numbers(beside.map(|(_, n)| n))?)
 }
 
 fn sumproduct(c: &Call) -> Result<Val, String> {
     let mut total: Option<Vec<f64>> = None;
     for i in 0..c.args.len() {
-        let nums = c
-            .range(i)?
-            .cells
-            .into_iter()
-            .map(|v| v.num().unwrap_or(0.0));
+        let cells = c.range(i)?.cells.into_iter().map(Val::sound);
+        let cells = cells.collect::<Result<Vec<_>, _>>()?;
+        let nums = cells.iter().map(|v| v.num().unwrap_or(0.0));
         total = Some(match total {
             None => nums.collect(),
             Some(t) if t.len() == nums.len() => t.iter().zip(nums).map(|(a, b)| a * b).collect(),
@@ -788,6 +802,9 @@ impl Criterion {
     }
 
     fn met(&self, v: &Val) -> bool {
+        if matches!(v, Val::Broken(_)) {
+            return self.op == Op::Differs;
+        }
         let equal = || match &self.text {
             _ if self.to.blank() => v.blank(),
             Some(_) if v.date().is_some() && v.date() == self.to.date() => true,
@@ -853,6 +870,7 @@ fn find_key(key: &Val, keys: &[Val], mode: i64, last: bool) -> Result<Option<usi
         .then(|| wild(&shown, true))
         .transpose()?;
     let hit = |k: &Val| match &re {
+        _ if matches!(k, Val::Broken(_)) => false,
         Some(re) => re.is_match(&k.display()),
         None => k.blank() == key.blank() && same(k, key),
     };

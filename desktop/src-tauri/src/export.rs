@@ -158,6 +158,21 @@ fn typed(cell: &Cell) -> Typed {
     }
 }
 
+/// What Excel shows for an error.
+fn excel_error(why: &str) -> &'static str {
+    if why.contains("division by zero") {
+        "#DIV/0!"
+    } else if why.contains("#N/A") || why.contains("not found in range") {
+        "#N/A"
+    } else if why.contains("#REF!") {
+        "#REF!"
+    } else if why.contains("#NUM!") {
+        "#NUM!"
+    } else {
+        "#VALUE!"
+    }
+}
+
 /// Write one cell: its formula, if Excel can have it, or its value.
 fn put(
     sheet: &mut Worksheet,
@@ -167,13 +182,17 @@ fn put(
 ) -> Result<(), String> {
     let own = cell.format.as_ref();
     let mut look = own.map(|f| xformat(f, &cell.value));
-    let value = typed(cell);
+    let failed = cell.failed_formula();
+    let value = failed.map_or_else(|| typed(cell), |_| Typed::Text);
     if let Typed::Num(_, Some(shown)) = &value {
         if own.and_then(|f| f.num).is_none_or(|n| n == NumFormat::Date) {
             look = Some(look.unwrap_or_default().set_num_format(shown));
         }
     }
-    let formula = (cell.kind == CellKind::Expr && cell.state == CellState::Ok)
+    // One in error goes as it is, to show Excel's own; not one that goes round
+    // in a circle, which Excel warns about on opening.
+    let live = cell.state == CellState::Ok || failed.is_some_and(|why| !why.starts_with("cycle"));
+    let formula = (cell.kind == CellKind::Expr && live)
         .then(|| {
             expr::for_excel(
                 cell.source.as_deref()?.trim_start().strip_prefix('=')?,
@@ -187,14 +206,17 @@ fn put(
             let result = match v {
                 Typed::Num(n, _) => n.to_string(),
                 Typed::Bool(b) => b.to_string().to_uppercase(),
-                Typed::Text => cell.value.clone(),
+                Typed::Text => match failed {
+                    Some(why) => excel_error(why).into(),
+                    None => cell.value.clone(),
+                },
             };
             let f = Formula::new(f).set_result(result);
             sheet.write_formula_with_format(row, col, f, &look)
         }
         (None, Typed::Num(n, _)) => sheet.write_number_with_format(row, col, n, &look),
         (None, Typed::Bool(b)) => sheet.write_boolean_with_format(row, col, b, &look),
-        (None, Typed::Text) => sheet.write_string_with_format(row, col, &cell.value, &look),
+        (None, Typed::Text) => sheet.write_string_with_format(row, col, cell.shown(), &look),
     };
     done.map(|_| ()).map_err(|e| format!("{}: {e}", cell.name))
 }

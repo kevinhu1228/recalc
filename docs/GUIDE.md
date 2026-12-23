@@ -113,6 +113,8 @@ A few things differ from Excel:
 - A range is at most 100,000 cells: `A1:A500`, not the whole column `A:A`.
 - There are no array formulas, and `now()` isn't there: `today()` changes once a day.
 
+A formula that reads one in error shows that error too, naming the cell it started in, as Excel does: a total never quietly uses the number from before. `iferror` gives something else instead, and counts and lookups pass over the cells in error.
+
 A formula over an agent's answer that hasn't come in yet waits for it instead of counting it as 0. Until the answer arrives, `==`, text functions, and counts read the cell as blank, so a "how many are answered" count works while runs are going. If the run failed, the formula shows its error. For anything beyond this function set, use a command.
 
 ### Charts

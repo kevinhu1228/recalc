@@ -12,7 +12,7 @@ import * as api from "./tauri.js";
 import { attachSession, closeTerminal, openTerminal, openTerminals, showTerminal, showingTerminal, terminalOpen } from "./terminal.js";
 import type { Cell } from "./types.js";
 import { agentProduct } from "./types.js";
-import { actorShort, API_PRICES, costLabel, scriptPath, elapsedLabel, isAgent, isNotFound, isRunnable, kindWord, neverRun, sessionWord, answerTypeLabel, stateKind, stateWord, tokensLabel, permissionAsk, permissionRisks } from "./types.js";
+import { actorShort, API_PRICES, costLabel, scriptPath, elapsedLabel, isAgent, isNotFound, isRunnable, kindWord, neverRun, sessionWord, answerTypeLabel, shownValue, stateKind, stateWord, tokensLabel, permissionAsk, permissionRisks } from "./types.js";
 
 export interface InspectorHandlers {
   /** The last error or command result to show, if any. */
@@ -541,7 +541,7 @@ function renderExpr(body: HTMLElement, cell: Cell) {
   out.className = "result";
   const v = document.createElement("span");
   v.className = valueClass(cell);
-  v.textContent = firstLine(cell.value) || stateWord(cell);
+  v.textContent = firstLine(shownValue(cell)) || stateWord(cell);
   out.append(document.createTextNode("→ "), v);
   body.appendChild(out);
 }
@@ -559,7 +559,7 @@ function renderDeps(body: HTMLElement, cell: Cell) {
     nm.onclick = () => handlers.select(dep);
     const val = document.createElement("span");
     val.className = d ? valueClass(d) : "v-stale";
-    val.textContent = d ? firstLine(d.value) || stateFallbackWord(d) : "(empty)";
+    val.textContent = d ? firstLine(shownValue(d)) || stateFallbackWord(d) : "(empty)";
     line.append(nm, document.createTextNode(" = "), val);
     list.appendChild(line);
   }

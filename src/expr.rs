@@ -412,6 +412,10 @@ pub fn eval(ast: &Ast, lookup: &dyn Fn(&str) -> String) -> Result<String, String
 /// (`WAITING`), and a failed one is its error.
 pub const PENDING: &str = "\u{1}pending";
 pub const FAILED: &str = "\u{1}failed";
+/// How a lookup returns a formula that shows an error: this, then what went
+/// wrong and where. The formula reading it goes wrong the same way, as in
+/// Excel, so a total never quietly uses the number from before.
+pub const BROKEN: &str = "\u{1}broken ";
 /// The evaluation result for "an input it needs as a number isn't in yet".
 pub const WAITING: &str = "waiting for an answer";
 
@@ -423,6 +427,26 @@ enum Val {
     Date(i64),
     Pending,
     Failed,
+    /// A formula in error, and what it says.
+    Broken(String),
+}
+
+/// What cell `name` in error with `why` tells the formulas that read it; an
+/// error passed on keeps the cell it started in.
+pub fn broken_by(name: &str, why: &str) -> String {
+    if why.starts_with("from ") {
+        format!("{BROKEN}{why}")
+    } else {
+        format!("{BROKEN}from {name}: {why}")
+    }
+}
+
+/// A value from a lookup, or the error of the formula it's from.
+fn sound(v: String) -> Result<String, String> {
+    match v.strip_prefix(BROKEN) {
+        Some(why) => Err(why.to_string()),
+        None => Ok(plain(v)),
+    }
 }
 
 impl Val {
@@ -431,7 +455,7 @@ impl Val {
             Val::Num(n) => Some(*n),
             Val::Str(s) => parse_number(s),
             Val::Date(d) => Some(*d as f64),
-            Val::Pending | Val::Failed => None,
+            Val::Pending | Val::Failed | Val::Broken(_) => None,
         }
     }
 
@@ -452,7 +476,7 @@ impl Val {
         match self {
             Val::Str(s) => s.trim().is_empty(),
             Val::Pending | Val::Failed => true,
-            Val::Num(_) | Val::Date(_) => false,
+            Val::Num(_) | Val::Date(_) | Val::Broken(_) => false,
         }
     }
 
@@ -461,7 +485,7 @@ impl Val {
             Val::Num(n) => fmt_num(*n),
             Val::Str(s) => s.clone(),
             Val::Date(d) => dates::iso(*d),
-            Val::Pending | Val::Failed => String::new(),
+            Val::Pending | Val::Failed | Val::Broken(_) => String::new(),
         }
     }
 
@@ -470,7 +494,18 @@ impl Val {
         match s.as_str() {
             PENDING => Val::Pending,
             FAILED => Val::Failed,
-            _ => Val::Str(s),
+            _ => match s.strip_prefix(BROKEN) {
+                Some(why) => Val::Broken(why.to_string()),
+                None => Val::Str(s),
+            },
+        }
+    }
+
+    /// Itself, unless it's the error of a formula.
+    fn sound(self) -> Result<Val, String> {
+        match self {
+            Val::Broken(why) => Err(why),
+            v => Ok(v),
         }
     }
 }
@@ -564,7 +599,7 @@ fn eval_val(ast: &Ast, lookup: &dyn Fn(&str) -> String) -> Result<Val, String> {
     match ast {
         Ast::Num(n) => Ok(Val::Num(*n)),
         Ast::Str(s) => Ok(Val::Str(s.clone())),
-        Ast::Ref(name) => Ok(Val::of(lookup(name))),
+        Ast::Ref(name) => Val::of(lookup(name)).sound(),
         Ast::Call(f, args) => eval_call(*f, args, lookup),
         Ast::Neg(inner) => {
             let v = eval_val(inner, lookup)?;
@@ -737,12 +772,14 @@ fn eval_bin(op: Op, l: Val, r: Val) -> Result<Val, String> {
 
 fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<Val, String> {
     // check_args ran at parse time, so argument shapes are guaranteed.
-    let range = |i: usize| -> Result<Vec<String>, String> {
+    // With the formulas in error marked `BROKEN`: for counting and searching,
+    // which pass over them.
+    let marked = |i: usize| -> Result<Vec<String>, String> {
         let members = match &args[i] {
             Arg::Range(r) => r.cells.clone(),
             // A named range: the ref's value names the rectangle.
             Arg::Expr(Ast::Ref(name)) => {
-                let v = plain(lookup(name));
+                let v = sound(lookup(name))?;
                 Range::named(&v)
                     .ok_or_else(|| format!("{name} is not a range: {v:?} (want e.g. A2:A20)"))?
                     .cells
@@ -751,6 +788,8 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         };
         Ok(members.iter().map(|n| plain(lookup(n))).collect())
     };
+    let range =
+        |i: usize| -> Result<Vec<String>, String> { marked(i)?.into_iter().map(sound).collect() };
     let expr = |i: usize| -> Result<Val, String> {
         match &args[i] {
             Arg::Expr(ast) => eval_val(ast, lookup),
@@ -770,18 +809,21 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             let mut values = Vec::new();
             for (i, arg) in args.iter().enumerate() {
                 match arg {
-                    Arg::Range(_) => values.extend(range(i)?),
+                    Arg::Range(_) => values.extend(marked(i)?),
                     // A ref whose value is a range is a named range; otherwise one value.
                     Arg::Expr(Ast::Ref(name)) => {
                         let v = plain(lookup(name));
                         match Range::named(&v) {
-                            Some(_) => values.extend(range(i)?),
+                            Some(_) => values.extend(marked(i)?),
                             None => values.push(v),
                         }
                     }
                     Arg::Omitted => {}
                     Arg::Expr(ast) => values.push(eval_val(ast, lookup)?.display()),
                 }
+            }
+            if f != Func::Count {
+                values = values.into_iter().map(sound).collect::<Result<_, _>>()?;
             }
             // The earliest or latest of a column of dates.
             if matches!(f, Func::Min | Func::Max)
@@ -824,7 +866,7 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         }
         Func::CountIf => {
             let crit = expr(1)?.display();
-            let n = range(0)?
+            let n = marked(0)?
                 .iter()
                 .filter(|v| matches_criterion(v, &crit))
                 .count();
@@ -833,7 +875,7 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         Func::CountIfs => {
             let mut hits: Option<Vec<bool>> = None;
             for pair in 0..args.len() / 2 {
-                let values = range(2 * pair)?;
+                let values = marked(2 * pair)?;
                 let crit = expr(2 * pair + 1)?.display();
                 let matched: Vec<bool> =
                     values.iter().map(|v| matches_criterion(v, &crit)).collect();
@@ -850,22 +892,24 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             ))
         }
         Func::SumIf => {
-            let search = range(0)?;
+            let search = marked(0)?;
             let crit = expr(1)?.display();
             let sums = if args.len() == 3 {
-                range(2)?
+                marked(2)?
             } else {
                 search.clone()
             };
             if sums.len() != search.len() {
                 return Err("sumif ranges differ in size".into());
             }
-            let total: f64 = search
+            let mut total = 0.0;
+            for (_, s) in search
                 .iter()
-                .zip(&sums)
+                .zip(sums)
                 .filter(|(v, _)| matches_criterion(v, &crit))
-                .filter_map(|(_, s)| parse_number(s))
-                .sum();
+            {
+                total += parse_number(&sound(s)?).unwrap_or(0.0);
+            }
             Ok(Val::Num(total))
         }
         Func::If => {
@@ -907,7 +951,7 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         Func::Trim => Ok(Val::Str(expr(0)?.display().trim().to_string())),
         Func::Lookup | Func::Match => {
             let key = expr(0)?;
-            let search = range(1)?;
+            let search = marked(1)?;
             let pos = search
                 .iter()
                 .position(|v| values_equal(v, &key))
@@ -915,13 +959,14 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             if f == Func::Match {
                 return Ok(Val::Num(pos as f64 + 1.0));
             }
-            let results = range(2)?;
+            let results = marked(2)?;
             if results.len() != search.len() {
                 return Err("lookup ranges differ in size".into());
             }
-            Ok(Val::Str(results[pos].clone()))
+            Ok(Val::Str(sound(results[pos].clone())?))
         }
-        Func::Xl(x) => (x.run)(&functions::Call { args, lookup }),
+        // The cell a search found may be in error itself.
+        Func::Xl(x) => (x.run)(&functions::Call { args, lookup })?.sound(),
     }
 }
 

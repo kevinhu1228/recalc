@@ -278,6 +278,19 @@ export function errorMsg(s: CellState): string | null {
   return typeof s === "string" ? null : s.error;
 }
 
+/** A cell's value as the grid shows it. A formula in error keeps its last value,
+ * but shows the error: the old number isn't the answer any more. */
+export function shownValue(cell: Cell): string {
+  const err = cell.kind === "expr" ? errorMsg(cell.state) : null;
+  return err === null ? cell.value : `error: ${err}`;
+}
+
+/** Whether a formula is in error only because a cell it reads is; that cell is
+ * the one to fix (`expr::broken_by` words it). */
+export function passedOn(cell: Cell): boolean {
+  return cell.kind === "expr" && (errorMsg(cell.state)?.startsWith("from ") ?? false);
+}
+
 /** An answer type, said the way the picker and the inspector say it. */
 export function answerTypeLabel(t: AnswerType): string {
   const names: Record<AnswerType["kind"], string> = {

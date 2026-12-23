@@ -644,12 +644,8 @@ pub(crate) fn grid_csv(engine: &Engine, sheet: Option<&str>) -> String {
     for row in 1..=rows {
         let line: Vec<String> = (1..=cols)
             .map(|col| {
-                csv_field(
-                    engine
-                        .cell(&a1_name(col, row))
-                        .map(|c| c.value.as_str())
-                        .unwrap_or(""),
-                )
+                let cell = engine.cell(&a1_name(col, row));
+                csv_field(&cell.map(|c| c.shown()).unwrap_or_default())
             })
             .collect();
         out.push_str(&line.join(","));
