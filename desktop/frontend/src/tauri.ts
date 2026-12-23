@@ -93,8 +93,9 @@ export const restructure = (axis: "rows" | "cols", at: number, n: number, insert
   invoke<void>("restructure", { axis, at, n, insert });
 export const sortRows = (col: number, first: number, last: number, descending: boolean) =>
   invoke<void>("sort_rows", { col, first, last, descending });
-export const setFormat = (names: string[], format: Format | null) =>
-  invoke<void>("set_format", { names, format });
+/** Each cell's new format, in the order of `names`; one step to undo. */
+export const setFormats = (names: string[], formats: Array<Format | null>) =>
+  invoke<void>("set_format", { names, formats });
 export const setAnswerType = (names: string[], kind: string | null, options?: string[], strict?: boolean) =>
   invoke<void>("set_answer_type", { names, kind, options, strict });
 export const demos = () => invoke<Array<{ name: string; blurb: string }>>("demos");

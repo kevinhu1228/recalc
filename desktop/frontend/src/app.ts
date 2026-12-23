@@ -779,26 +779,27 @@ function format(what: Partial<Format> | "clear" | "header" | "fill" | "more" | "
   if (what === "header") {
     const [lastCol] = board.extent();
     const row1 = Array.from({ length: Math.max(1, lastCol) }, (_, i) => a1Name(i + 1, 1));
-    void run(Promise.all(row1.map((n) => api.setFormat([n], { ...(board.get(n)?.format ?? {}), bold: true })))).then(() =>
+    void run(api.setFormats(row1, row1.map((n) => ({ ...(board.get(n)?.format ?? {}), bold: true })))).then(() =>
       grid.setLayout({ frozenRows: Math.max(1, grid.getLayout().frozenRows) }),
     );
     return;
   }
   if (names.length === 0) return;
   if (what === "clear") {
-    void run(api.setFormat(names, null));
+    void run(api.setFormats(names, names.map(() => null)));
     return;
   }
   const patch: Partial<Format> = what === "bold" ? { bold: !active.bold } : what === "italic" ? { italic: !active.italic } : what;
   void run(
-    Promise.all(
+    api.setFormats(
+      names,
       names.map((n) => {
         const merged: Format = { ...(board.get(n)?.format ?? {}), ...patch };
         for (const k of Object.keys(merged) as Array<keyof Format>) {
           const v = merged[k];
           if (v === undefined || v === false || (Array.isArray(v) && v.length === 0)) delete merged[k];
         }
-        return api.setFormat([n], Object.keys(merged).length ? merged : null);
+        return Object.keys(merged).length ? merged : null;
       }),
     ),
   );

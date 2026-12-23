@@ -6401,3 +6401,120 @@ async fn a_formula_in_error_is_never_a_number() {
     e.set("A2", "5", Actor::Human).unwrap();
     assert_eq!(all(&e), before, "and it all comes back");
 }
+
+/// An empty cell is 0 beside a number, as in Excel; a check on something that
+/// has yet to run isn't passed by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_cell_compares_as_zero_but_no_answer_does_not() {
+    let (_d, mut e) = engine();
+    e.set("A1", "7", Actor::Human).unwrap();
+    e.set("A2", "x", Actor::Human).unwrap();
+    e.set("A2", "", Actor::Human).unwrap();
+    e.set("score", "", Actor::Human).unwrap();
+    e.set("T1", "$ true", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    for (src, want) in [
+        ("=A2>2", "false"),
+        ("=A9<5", "true"),
+        ("=A9>=A2", "true"),
+        ("=A1>A9", "true"),
+        ("=IF(A9>2, \"more\", \"not\")", "not"),
+        ("=IF(A9, \"yes\", \"no\")", "no"),
+        ("=AND(A1>0, A9>0)", "false"),
+        ("=OR(A9, A1)", "true"),
+        ("=NOT(A9)", "true"),
+        ("=ROUND(A9, 2)", "0"),
+        ("=ABS(A9)", "0"),
+    ] {
+        e.set("C1", src, Actor::Human).unwrap();
+        assert_eq!(
+            (value(&e, "C1").as_str(), &e.cells["C1"].state),
+            (want, &CellState::Ok),
+            "{src}"
+        );
+    }
+    for src in [
+        "= {score} < 5",
+        "= {A1.dur} < 60000",
+        "= {T1} < 5",
+        "= {never} <= 0",
+        "= if({score}, 'y', 'n')",
+        "= round({A1.cost}, 2) < 1",
+        "= abs({score}) < 1",
+    ] {
+        e.set("C1", src, Actor::Human).unwrap();
+        assert!(
+            e.cells["C1"].failed_formula().is_some(),
+            "{src}: {}",
+            value(&e, "C1")
+        );
+    }
+}
+
+/// A formula another program saved, worked out before it saw a change here, is
+/// put right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_from_another_program_is_worked_out_again() {
+    let (d, mut one) = engine();
+    let mut two = Engine::open(d.path()).unwrap();
+    let mut watch = one.watch().unwrap();
+    assert!(one.is_active() && !two.is_active());
+    one.set("A1", "2", Actor::Human).unwrap();
+    one.set("B1", "=6/A1", Actor::Human).unwrap();
+    // `two` hasn't looked since: to it, A1 is empty.
+    two.set("B1", "=6/A1", Actor::Human).unwrap();
+    assert_eq!(two.cells["B1"].failed_formula(), Some("division by zero"));
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        one.pump(&mut watch).unwrap();
+    }
+    let disk = one.store.get("B1").unwrap().unwrap();
+    assert_eq!((disk.value.as_str(), &disk.state), ("3", &CellState::Ok));
+    assert_eq!(value(&one, "B1"), "3");
+}
+
+/// How a cell looks goes back alone, and a sign-off only onto what it was for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_goes_back_without_the_value() {
+    let (_d, mut e) = engine();
+    e.set("A1", "1", Actor::Human).unwrap();
+    let was = e.look("A1");
+    let bold = Format {
+        bold: true,
+        ..Format::default()
+    };
+    e.set_format("A1", Some(bold.clone())).unwrap();
+    let left = e.look("A1");
+    e.set("A1", "2", Actor::Human).unwrap();
+    e.restore_look("A1", &was, &left).unwrap();
+    assert_eq!(
+        (value(&e, "A1"), &e.cells["A1"].format),
+        ("2".into(), &None)
+    );
+    let signed = Mark {
+        kind: crate::model::MarkKind::Verified,
+        note: None,
+        by: Actor::Human,
+        at: 1,
+    };
+    let was = e.look("A1");
+    e.set_mark("A1", Some(signed)).unwrap();
+    let left = e.look("A1");
+    e.restore_look("A1", &was, &left).unwrap();
+    assert!(e.cells["A1"].mark.is_none());
+    e.set("A1", "3", Actor::Human).unwrap();
+    e.restore_look("A1", &left, &was).unwrap();
+    assert!(e.cells["A1"].mark.is_none(), "3 was never signed off");
+    // A fill brings its format along; taking it back takes both.
+    e.set_format("A1", Some(bold)).unwrap();
+    let none = HashSet::new();
+    let edit = e
+        .extend(("A1", "A1"), "A2", Fill::Down, true, &none, Actor::Human)
+        .unwrap();
+    let looks = e.reformatted(&edit);
+    assert_eq!(looks.len(), 1);
+    for (name, was, left) in &looks {
+        e.restore_look(name, was, left).unwrap();
+    }
+    assert!(e.cells["A2"].format.is_none());
+}

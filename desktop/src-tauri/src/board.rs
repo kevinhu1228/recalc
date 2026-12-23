@@ -2,7 +2,7 @@
 //! the snapshots the webview draws. Mutations are engine calls (`commands`).
 
 use crate::pty;
-use recalc::engine::{AnswerState, Axis, Engine, Removed, Was};
+use recalc::engine::{AnswerState, Axis, Engine, Look, Removed, Was};
 use recalc::model::{Actor, Cell, CellKind};
 use recalc::store::Watch;
 use serde_json::{json, Value};
@@ -109,6 +109,9 @@ pub enum Undo {
         /// What the decision left in the cell. A newer answer stays.
         left: Box<AnswerState>,
     },
+    /// Take cells' formats, answer types and marks from how the second look
+    /// has them back to the first.
+    Looks(Vec<(String, Look, Look)>),
     /// One command's steps, undone together. Applied last to first.
     Group(Vec<Undo>),
 }
@@ -117,7 +120,7 @@ impl Undo {
     /// Whether applying this moves cells to new addresses.
     pub fn is_structural(&self) -> bool {
         match self {
-            Undo::Edit(_) | Undo::Answer { .. } => false,
+            Undo::Edit(_) | Undo::Answer { .. } | Undo::Looks(_) => false,
             Undo::Group(steps) => steps.iter().any(Undo::is_structural),
             _ => true,
         }
@@ -165,6 +168,32 @@ impl Board {
         if !cells.is_empty() {
             self.record([Undo::Edit(cells)]);
         }
+    }
+
+    /// Do something to how `names` look (`Engine::look`), as one undo step. What
+    /// was done before a failure can still be undone.
+    pub fn restyle(
+        &mut self,
+        names: &[String],
+        mut each: impl FnMut(&mut Engine, usize, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut looks = Vec::new();
+        let mut done = Ok(());
+        for (i, name) in names.iter().enumerate() {
+            let was = self.engine.look(name);
+            done = each(&mut self.engine, i, name);
+            let left = self.engine.look(name);
+            if was != left {
+                looks.push((name.clone(), was, left));
+            }
+            if done.is_err() {
+                break;
+            }
+        }
+        if !looks.is_empty() {
+            self.record([Undo::Looks(looks)]);
+        }
+        done
     }
 
     /// Push one command's undo steps as one entry, cap the stack, and

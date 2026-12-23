@@ -131,7 +131,10 @@ impl Engine {
     pub fn formula_lookup(&self, dep: &str) -> String {
         let (name, meta) = expr::split_meta(dep);
         let Some(c) = self.cells.get(name) else {
-            return String::new();
+            return match meta {
+                Some(expr::EMPTY) => cell_coord(name).is_some().to_string(),
+                _ => String::new(),
+            };
         };
         match meta {
             // A formula in error has no value, though the cell keeps the last.
@@ -146,6 +149,10 @@ impl Engine {
                 _ => String::new(),
             },
             None => c.value.clone(),
+            Some(expr::EMPTY) => (c.kind == CellKind::Literal
+                && c.value.trim().is_empty()
+                && cell_coord(name).is_some())
+            .to_string(),
             Some(expr::IN_ERROR) => matches!(c.state, CellState::Error(_)).to_string(),
             Some("code") => c.exit_code.map(|v| v.to_string()).unwrap_or_default(),
             // Trimmed as a value's stdout is.

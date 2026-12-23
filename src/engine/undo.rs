@@ -151,3 +151,55 @@ fn settled(mut cell: Cell) -> Cell {
     };
     cell
 }
+
+/// What a person sets on a cell beside its content: its format, answer type
+/// and mark. `value` is what the mark was about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    format: Option<Format>,
+    answer_type: Option<AnswerType>,
+    mark: Option<Mark>,
+    value: String,
+}
+
+impl Engine {
+    pub fn look(&self, name: &str) -> Look {
+        let cell = self.cells.get(name);
+        Look {
+            format: cell.and_then(|c| c.format.clone()),
+            answer_type: cell.and_then(|c| c.answer_type.clone()),
+            mark: cell.and_then(|c| c.mark.clone()),
+            value: cell.map(|c| c.value.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The cells of an edit that took on a format with it, as `restore_look`
+    /// takes them. `restore` leaves formats alone, as they belong to the place.
+    pub fn reformatted(&self, edit: &[Was]) -> Vec<(String, Look, Look)> {
+        edit.iter()
+            .filter_map(|w| {
+                let left = self.look(&w.name);
+                let was = Look {
+                    format: w.cell.as_ref().and_then(|c| c.format.clone()),
+                    ..left.clone()
+                };
+                (was != left).then(|| (w.name.clone(), was, left))
+            })
+            .collect()
+    }
+
+    /// Take a cell from how it looked, `left`, back to how it `was`: only what
+    /// differs between the two, and the mark only on the value it was put on.
+    pub fn restore_look(&mut self, name: &str, was: &Look, left: &Look) -> Result<()> {
+        if was.format != left.format {
+            self.set_format(name, was.format.clone())?;
+        }
+        if was.answer_type != left.answer_type {
+            self.set_answer_type(name, was.answer_type.clone())?;
+        }
+        if was.mark != left.mark && self.look(name).value == left.value {
+            self.set_mark(name, was.mark.clone())?;
+        }
+        Ok(())
+    }
+}

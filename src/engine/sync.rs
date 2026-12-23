@@ -91,6 +91,9 @@ impl Engine {
                         }
                         self.bump_gen(name);
                         self.put(disk);
+                        if self.worked_out_late(name) {
+                            return self.recompute(vec![name.to_string()]);
+                        }
                         let dependents = self.dependents_of(name);
                         self.recompute(dependents)
                     }
@@ -110,8 +113,12 @@ impl Engine {
                         // A refresh another process asked for, to run here.
                         self.tally(name, Outcome::Running);
                     }
+                    let theirs = disk.provenance != mirror.provenance;
                     let review_moved = disk.mark != mirror.mark || disk.cite != mirror.cite;
                     self.put(disk);
+                    if theirs && self.worked_out_late(name) {
+                        self.recompute(vec![name.to_string()])?;
+                    }
                     if review_moved {
                         self.refresh_meta_readers(name)?;
                     }
@@ -119,6 +126,25 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Whether a sibling worked formula `name` out from cells it hadn't seen
+    /// change, so its answer isn't the one they give now. A value a person put
+    /// over the formula is theirs, not an answer.
+    fn worked_out_late(&self, name: &str) -> bool {
+        let settled = |c: &&Cell| {
+            c.kind == CellKind::Expr
+                && c.provenance.by == Actor::Engine
+                && matches!(
+                    c.state,
+                    CellState::Ok | CellState::Stale | CellState::Error(_)
+                )
+        };
+        let Some(cell) = self.cells.get(name).filter(settled) else {
+            return false;
+        };
+        self.worked_out(name)
+            .is_some_and(|now| (now.value, now.state) != (cell.value.clone(), cell.state.clone()))
     }
 
     /// Bring the mirror in line with the disk now, without waiting for the

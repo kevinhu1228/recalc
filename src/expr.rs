@@ -26,10 +26,16 @@ pub const META: &[&str] = &["code", "err", "dur", "cost", "model", "by", "mark",
 /// shows its last good value. Not something a formula can be written with.
 pub const IN_ERROR: &str = "#error";
 
+/// How a comparison asks a lookup whether A2 is an empty cell of the grid,
+/// which is 0 or false, as in Excel. A named cell, a fact of a run or a command
+/// that printed nothing isn't: a check on one mustn't pass for want of an
+/// answer.
+pub const EMPTY: &str = "#empty";
+
 /// `B2.mark` as (`B2`, Some(`mark`)); a plain name as (name, None).
 pub fn split_meta(r: &str) -> (&str, Option<&str>) {
     match r.rsplit_once('.') {
-        Some((base, m)) if META.contains(&m) || m == IN_ERROR => (base, Some(m)),
+        Some((base, m)) if META.contains(&m) || m == IN_ERROR || m == EMPTY => (base, Some(m)),
         _ => (r, None),
     }
 }
@@ -621,11 +627,27 @@ fn eval_val(ast: &Ast, lookup: &dyn Fn(&str) -> String) -> Result<Val, String> {
                 .ok_or_else(|| not_a_number(&v))
         }
         Ast::Bin(op, l, r) => {
-            let l = eval_val(l, lookup)?;
-            let r = eval_val(r, lookup)?;
-            eval_bin(*op, l, r)
+            let (a, b) = (eval_val(l, lookup)?, eval_val(r, lookup)?);
+            if matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge) {
+                let zero = |v: Val, ast: &Ast, beside: &Val| match v {
+                    // Beside text it's a text with nothing in it.
+                    v if !empty_cell(ast, &v, lookup) => v,
+                    _ if beside.blank() || arith(beside).is_some() => Val::Num(0.0),
+                    v => v,
+                };
+                let (x, y) = (zero(a.clone(), l, &b), zero(b, r, &a));
+                return eval_bin(*op, x, y);
+            }
+            eval_bin(*op, a, b)
         }
     }
+}
+
+/// Whether `v`, read by `ast`, is an empty cell of the grid (see `EMPTY`).
+fn empty_cell(ast: &Ast, v: &Val, lookup: &dyn Fn(&str) -> String) -> bool {
+    matches!(v, Val::Str(s) if s.trim().is_empty())
+        && matches!(ast, Ast::Ref(name) if split_meta(name).1.is_none()
+            && lookup(&format!("{name}.{EMPTY}")) == "true")
 }
 
 /// A value as arithmetic reads it: a blank (an empty or missing cell) is 0,
@@ -796,6 +818,14 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             _ => unreachable!("check_args guarantees an expression"),
         }
     };
+    // A condition: an empty cell is false.
+    let truth = |i: usize| -> Result<bool, String> {
+        let v = expr(i)?;
+        match &args[i] {
+            Arg::Expr(ast) if empty_cell(ast, &v, lookup) => Ok(false),
+            _ => truthy(&v),
+        }
+    };
     // `and`, `or` and `concat` also read ranges.
     let each = |i: usize| -> Result<Vec<Val>, String> {
         match &args[i] {
@@ -846,9 +876,11 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             if let Some(e) = not_in(&v) {
                 return Err(e);
             }
-            let n = v
-                .num()
-                .ok_or_else(|| format!("not a number: {:?}", v.display()))?;
+            // Blank for want of an answer isn't 0, as in a comparison.
+            let empty = matches!(&args[0], Arg::Expr(ast) if empty_cell(ast, &v, lookup));
+            let n = arith(&v)
+                .filter(|_| empty || !v.blank())
+                .ok_or_else(|| not_a_number(&v))?;
             if f == Func::Abs {
                 return Ok(Val::Num(n.abs()));
             }
@@ -914,7 +946,7 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
         }
         Func::If => {
             // Lazy: only the taken branch evaluates, so the other may error.
-            if truthy(&expr(0)?)? {
+            if truth(0)? {
                 expr(1)
             } else if args.len() == 3 {
                 expr(2)
@@ -926,16 +958,22 @@ fn eval_call(f: Func, args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<V
             let stop = f == Func::Or; // and stops on false, or stops on true
             for (i, arg) in args.iter().enumerate() {
                 let ranged = !matches!(arg, Arg::Expr(_));
+                if !ranged {
+                    if truth(i)? == stop {
+                        return Ok(Val::Str(stop.to_string()));
+                    }
+                    continue;
+                }
                 for v in each(i)? {
                     // A range's blanks don't count either way, as in Excel.
-                    if !(ranged && v.blank()) && truthy(&v)? == stop {
+                    if !v.blank() && truthy(&v)? == stop {
                         return Ok(Val::Str(stop.to_string()));
                     }
                 }
             }
             Ok(Val::Str((!stop).to_string()))
         }
-        Func::Not => Ok(Val::Str((!truthy(&expr(0)?)?).to_string())),
+        Func::Not => Ok(Val::bool(!truth(0)?)),
         Func::Concat => {
             let mut out = String::new();
             for i in 0..args.len() {

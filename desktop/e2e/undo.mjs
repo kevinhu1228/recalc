@@ -48,6 +48,31 @@ await until(async () => (await get("B2")).value === "oops", { what: "the typed v
 await app.menu("edit.undo");
 await back("typing over it");
 assert.equal(runs(), 1, "the agent ran once");
+
+// Bold, a flag and an answer type are steps of their own: ⌘Z takes back that,
+// not the edit before it, and a whole selection at once.
+for (const [n, v] of [["E2", "north"], ["E3", "south"]]) await app.call("set_cell", { name: n, content: v });
+await app.page.locator(".cell[data-name='E2']").click();
+await app.page.locator(".cell[data-name='E3']").click({ modifiers: ["Shift"] });
+const looks = async () => {
+  const [a, b] = [await get("E2"), await get("E3")];
+  return [a?.value, b?.value, a?.format?.bold ?? false, b?.format?.bold ?? false, a?.mark?.kind ?? null, b?.mark?.kind ?? null].join(" ");
+};
+const plain = "north south false false  ";
+await app.menu("format.bold");
+await until(async () => (await looks()) === "north south true true  ", { what: "both bold" });
+await app.menu("cell.verify");
+await until(async () => (await looks()) === "north south true true verified verified", { what: "both verified" });
+await app.menu("edit.undo");
+await until(async () => (await looks()) === "north south true true  ", { what: "the sign-off taken back, and only that" });
+await app.menu("edit.undo");
+await until(async () => (await looks()) === plain, { what: "the bold taken back, and only that" });
+await app.menu("edit.redo");
+await until(async () => (await looks()) === "north south true true  ", { what: "the bold again" });
+await app.menu("edit.undo");
+await app.menu("edit.undo");
+await until(async () => (await get("E3"))?.value !== "south" && (await get("E2"))?.value === "north", { what: "then the edit before it" });
+
 assert.deepEqual(app.errors, []);
 await app.close();
 console.log("ok   undo brings an agent's answer back with its flag\n\n1 of 1 passed");

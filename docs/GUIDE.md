@@ -102,7 +102,7 @@ Help → recalc Guide lists each with its arguments, and typing a name in a form
 Arithmetic works as it does in Excel:
 
 - `+` adds numbers only; join text with `&`.
-- A blank cell counts as 0.
+- A blank cell counts as 0. A named cell with nothing in it, or a fact of something that hasn't run (`{B2.dur}`), can't be compared with a number, so a check on one doesn't pass before there's an answer.
 - Numbers are read as people write them: `$1,200`, `1,000.50`, and `5%` (0.05). A `$` followed by a number is an amount; a command is `$`, a space, and the command.
 - Dates are written `2026-03-01` (`1 Mar 2026` and `March 1, 2026` are read too). A date plus days is a date, and one date less another is days. `3/1/2026` is two different days depending on the country, so a formula asks for it another way.
 
@@ -174,7 +174,7 @@ The output can be:
 
 Rows and columns insert, delete, and sort like any spreadsheet's. References follow their cells, so a `sum` over a block still covers the block after a sort. A reference to a deleted cell becomes `#REF!` instead of reading whatever moved into its place.
 
-- **Undo** (⌘Z) takes back a delete, an insert, or a sort, and a whole paste or fill in one step. An agent's answer comes back with its flag, sign-off and passage, without running again. If what it read has changed since, it comes back marked out of date.
+- **Undo** (⌘Z) takes back a delete, an insert, or a sort, and a whole paste or fill in one step. Formats, answer types, flags and sign-offs are steps too. An agent's answer comes back with its flag, sign-off and passage, without running again. If what it read has changed since, it comes back marked out of date.
 - **Fill** with Fill Down (⌘D) and Fill Right (⌘R), or drag the small square at the selection's corner. Dragging goes on with a pattern: 1, 2 becomes 3, 4, and Mon becomes Tue. Hold ⌥ to repeat the cells instead.
 - **Paste Values** (⇧⌘V) pastes plain values.
 - **Formats:** cells take bold, italic, alignment, a fill color, and a number format (currency, percent, date, and so on). A number format changes how a value is shown, never what the file holds.

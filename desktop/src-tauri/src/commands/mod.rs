@@ -279,6 +279,16 @@ fn apply_undo(engine: &mut Engine, entry: &Undo) -> Result<(Undo, String), Strin
             let first = cells.first().map(|w| w.name.clone());
             Ok((Undo::Edit(inverse), first.unwrap_or_default()))
         }
+        Undo::Looks(looks) => {
+            for (name, was, left) in looks {
+                engine
+                    .restore_look(name, was, left)
+                    .map_err(|e| e.to_string())?;
+            }
+            let back = looks.iter().cloned().map(|(n, was, left)| (n, left, was));
+            let first = looks.first().map(|(n, ..)| n.clone());
+            Ok((Undo::Looks(back.collect()), first.unwrap_or_default()))
+        }
         Undo::Answer { name, to, .. } => {
             let now = engine
                 .answer_state(name)
@@ -441,7 +451,11 @@ async fn extend(
             Actor::Human,
         )
         .map_err(|e| e.to_string())?;
-    board.record_edits(changed);
+    if !changed.is_empty() {
+        let looks = board.engine.reformatted(&changed);
+        let looks = (!looks.is_empty()).then_some(Undo::Looks(looks));
+        board.record([Undo::Edit(changed)].into_iter().chain(looks));
+    }
     board::emit_changes(&app, &mut board);
     Ok(())
 }
@@ -784,23 +798,23 @@ async fn sort_rows(
     Ok(())
 }
 
-/// Replace the display format of each named cell (None clears it).
+/// Replace the display format of each named cell with the one in its place in
+/// `formats` (None clears it).
 #[tauri::command]
 async fn set_format(
     app: AppHandle,
     state: State<'_, Shared>,
     names: Vec<String>,
-    format: Option<Format>,
+    formats: Vec<Option<Format>>,
 ) -> Result<(), String> {
     let mut board = state.lock();
-    for name in &names {
-        board
-            .engine
-            .set_format(name, format.clone())
-            .map_err(|e| e.to_string())?;
-    }
+    let done = board.restyle(&names, |engine, i, name| {
+        engine
+            .set_format(name, formats.get(i).cloned().flatten())
+            .map_err(|e| e.to_string())
+    });
     board::emit_changes(&app, &mut board);
-    Ok(())
+    done
 }
 
 /// Set or clear the cells' answer type. `kind` empty or "none" clears;
@@ -824,23 +838,19 @@ async fn set_answer_type(
         }
     };
     let mut board = state.lock();
-    for name in &names {
-        board
-            .engine
+    let done = board.restyle(&names, |engine, _, name| {
+        engine
             .set_answer_type(name, answer_type.clone())
             .map_err(|e| e.to_string())?;
         // Apply the answer type's format unless the cell has its own.
-        if let Some(f) = answer_type.as_ref().and_then(AnswerType::format) {
-            if board.engine.cell(name).is_some_and(|c| c.format.is_none()) {
-                board
-                    .engine
-                    .set_format(name, Some(f))
-                    .map_err(|e| e.to_string())?;
-            }
+        let format = answer_type.as_ref().and_then(AnswerType::format);
+        if format.is_some() && engine.cell(name).is_some_and(|c| c.format.is_none()) {
+            engine.set_format(name, format).map_err(|e| e.to_string())?;
         }
-    }
+        Ok(())
+    });
     board::emit_changes(&app, &mut board);
-    Ok(())
+    done
 }
 
 /// Stop a running or queued cell; its result is discarded.
@@ -1074,14 +1084,13 @@ async fn set_mark(
         at: Provenance::now(Actor::Human).at,
     });
     let mut board = state.lock();
-    for name in &names {
-        board
-            .engine
+    let done = board.restyle(&names, |engine, _, name| {
+        engine
             .set_mark(name, mark.clone())
-            .map_err(|e| e.to_string())?;
-    }
+            .map_err(|e| e.to_string())
+    });
     board::emit_changes(&app, &mut board);
-    Ok(())
+    done
 }
 
 #[tauri::command]

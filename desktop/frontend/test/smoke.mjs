@@ -1069,10 +1069,10 @@ press("#cells .cell[data-name='B2']");
 await tick();
 listeners.menu({ payload: "format.bold" });
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args, { names: ["B2"], format: { bold: true } }, "bold wiring wrong");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args, { names: ["B2"], formats: [{ bold: true }] }, "bold wiring wrong");
 listeners.menu({ payload: "format.num_currency" });
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { num: "currency" });
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { num: "currency" });
 listeners.menu({ payload: "format.more" });
 await tick();
 assert.ok($("side").classList.contains("show-format"), "Format Cells opens the side panel's Format view");
@@ -1091,7 +1091,7 @@ assert.match($("format-body").querySelector(".fp-number .fp-title").textContent,
 }
 [...$("format-body").querySelectorAll(".swatch")].find((s) => s.classList.contains("fill-yellow")).click();
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { fill: "yellow" });
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { fill: "yellow" });
 press("#switch-format");
 await tick();
 assert.ok(doc.querySelector("main").classList.contains("side-hidden"), "clicking the showing switch hides the panel");
@@ -1100,7 +1100,7 @@ await tick();
 assert.ok(!doc.querySelector("main").classList.contains("side-hidden") && !$("side").classList.contains("show-format"), "Agents brings the tray back");
 listeners.menu({ payload: "format.clear" });
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args, { names: ["B2"], format: null });
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args, { names: ["B2"], formats: [null] });
 // A formatted value renders formatted: currency on "3500".
 listeners.board({
   payload: { dir: "/repo", full: false, removed: [], activity: [], agents: { running: 0, queued: 0, max: 4 },
@@ -1118,10 +1118,10 @@ listeners.menu({ payload: "format.more" });
 await tick();
 [...$("format-body").querySelectorAll(".seg")].find((x) => x.textContent === "Wrap").click();
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { wrap: true }, "Wrap sets wrap");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { wrap: true }, "Wrap sets wrap");
 [...$("format-body").querySelectorAll("button")].find((x) => x.textContent === "Add rule").click();
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { highlight: [{ when: "contains", value: "", fill: "red" }] }, "Add rule adds one");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { highlight: [{ when: "contains", value: "", fill: "red" }] }, "Add rule adds one");
 listeners.board({
   payload: { dir: "/repo", full: false, removed: [], activity: [], agents: { running: 0, queued: 0, max: 4 },
     cells: [mkCell({ name: "B2", value: "41", format: { num: "currency" } })] },
@@ -1130,12 +1130,12 @@ await tick();
 assert.ok($("format-body").querySelector(".fp-stepper"), "a currency shows its decimal places");
 [...$("format-body").querySelectorAll(".fp-stepper .seg")].find((x) => x.textContent === "+").click();
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { num: "currency", decimals: 3 }, "+ adds a decimal place");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { num: "currency", decimals: 3 }, "+ adds a decimal place");
 const cur = $("format-body").querySelector(".fp-number select");
 cur.value = "EUR";
 cur.dispatchEvent(new window.Event("change"));
 await tick();
-assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.format, { num: "currency", currency: "EUR" }, "the currency picker sets it");
+assert.deepStrictEqual(calls.findLast((c) => c.cmd === "set_format")?.args.formats[0], { num: "currency", currency: "EUR" }, "the currency picker sets it");
 // A highlight paints by the value; a wrapped long value makes its row taller.
 listeners.board({
   payload: { dir: "/repo", full: false, removed: [], activity: [], agents: { running: 0, queued: 0, max: 4 },

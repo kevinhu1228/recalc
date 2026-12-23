@@ -50,7 +50,7 @@ use runs::{source_error, split_annotations, Annotations};
 use structure::remap_refs;
 use structure::shift_refs;
 use templates::parse_csv;
-pub use undo::Was;
+pub use undo::{Look, Was};
 use write::{answer_type_spec, parse_answer_type_spec};
 
 pub struct Engine {
