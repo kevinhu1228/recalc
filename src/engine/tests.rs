@@ -6173,3 +6173,58 @@ async fn dragging_formulas_shifts_each_from_its_own_source() {
         .unwrap();
     assert_eq!(e.content("B2").as_deref(), Some("= {A2} * 10"));
 }
+
+#[tokio::test]
+async fn a_chart_is_never_lost_on_the_way() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "n|v|w\na|3|1\nb||2\nc|1|3");
+    let source = "= chart('column', 'T', A1:C4)";
+    e.set("E2", source, Actor::Human).unwrap();
+    // B3 is blank, and one of the cells it draws.
+    let refused = e.move_chart("E2", "B3", Actor::Human).unwrap_err();
+    assert!(refused.to_string().contains("beside them"), "{refused}");
+    assert!(e.chart("E2").is_some());
+    assert_eq!(value(&e, "B3"), "");
+    // Two in a column of the table: each goes with its row, and back.
+    e.set("D2", source, Actor::Human).unwrap();
+    e.set("D3", "= chart('pie', 'U', A1:B4)", Actor::Human)
+        .unwrap();
+    e.set("D4", "a note", Actor::Human).unwrap();
+    let moves = e.sort_rows(None, 1, 2, 4, true, Actor::Human).unwrap();
+    assert!(e.is_chart("D4") && e.is_chart("D3") && value(&e, "D2") == "a note");
+    let back: Vec<(u32, u32)> = moves.iter().map(|&(a, b)| (b, a)).collect();
+    e.move_rows(None, &back, Actor::Human).unwrap();
+    assert!(e.is_chart("D2") && e.is_chart("D3") && value(&e, "D4") == "a note");
+}
+
+#[tokio::test]
+async fn a_pasted_chart_draws_what_the_first_did() {
+    let (_d, mut e) = engine();
+    sheet_of(&mut e, "A1", "n|v\na|3\nb|2");
+    e.add_sheet("My Notes").unwrap();
+    let block = |s: &str| vec![vec![Some(s.to_string())]];
+    let chart = "= chart('pie', 'A1:B2', A1:B3, {B1:B3}, 3, 9)";
+    let sources = |e: &Engine, n: &str| e.cells[n].source.clone().unwrap();
+    e.paste_sources("H9", "D2", &block(chart), Actor::Human)
+        .unwrap();
+    assert_eq!(sources(&e, "H9"), chart);
+    e.paste_sources("My Notes!B2", "D2", &block(chart), Actor::Human)
+        .unwrap();
+    assert_eq!(
+        sources(&e, "My Notes!B2"),
+        "= chart('pie', 'A1:B2', Sheet1!A1:B3, {Sheet1!B1:B3}, 3, 9)"
+    );
+    assert_eq!(e.chart("My Notes!B2").unwrap().labels, ["a", "b"]);
+    // And back again, from a sheet that says where it looks.
+    let there = sources(&e, "My Notes!B2");
+    e.paste_sources("H20", "My Notes!B2", &block(&there), Actor::Human)
+        .unwrap();
+    assert_eq!(e.chart("H20").unwrap().labels, ["a", "b"]);
+    // Any other formula still shifts.
+    e.paste_sources("E3", "D2", &block("= A1"), Actor::Human)
+        .unwrap();
+    assert_eq!(sources(&e, "E3"), "= B2");
+    // Ranges of different lengths say so instead of drawing nothing.
+    let _ = e.set("E9", "= chart('pie', '', A1:A3, B1:B2)", Actor::Human);
+    assert!(format!("{:?}", e.cells["E9"].state).contains("same number of rows"));
+}

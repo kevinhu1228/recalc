@@ -24,7 +24,7 @@ let flash: string | null = null;
 // Whether `flash` is a failure (red) or just what a command did.
 let flashIsError = false;
 /** The last block copied here; pasting it back shifts its references. */
-let copied: { origin: string; text: string; block: Array<Array<string | null>>; values: Array<Array<string | null>> } | null = null;
+let copied: { origin: string; sheet: string | null; text: string; block: Array<Array<string | null>>; values: Array<Array<string | null>> } | null = null;
 type Filter = "all" | "flagged" | "unverified" | "errors" | "running";
 let filter: Filter = "all";
 /** Boards whose welcome screen was dismissed this session. */
@@ -1229,7 +1229,7 @@ function copySelection(e: ClipboardEvent) {
   const text = lines.join("\n");
   e.clipboardData.setData("text/plain", text);
   e.preventDefault();
-  copied = { origin: r ? a1Name(r[0], r[1]) : names[0], text, block, values };
+  copied = { origin: r ? a1Name(r[0], r[1]) : names[0], sheet: board.sheet, text, block, values };
 }
 
 function pasteSelection(e: ClipboardEvent) {
@@ -1239,7 +1239,7 @@ function pasteSelection(e: ClipboardEvent) {
   e.preventDefault();
   const at = a1Name(r[0], r[1]);
   if (copied && copied.text === text) {
-    void run(api.pasteCells(at, copied.origin, copied.block));
+    void run(api.pasteCells(at, copied.origin, copied.sheet, copied.block));
   } else {
     void run(api.pasteText(at, text));
   }

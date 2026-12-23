@@ -553,9 +553,16 @@ async fn paste_cells(
     state: State<'_, Shared>,
     at: String,
     origin: String,
+    sheet: Option<String>,
     block: Vec<Vec<Option<String>>>,
 ) -> Result<usize, String> {
     let mut board = state.lock();
+    // The sheet the cells were copied from, not the one shown now.
+    let sheet = match board.engine.sheet_arg(sheet.as_deref()) {
+        Ok(known) => known,
+        Err(_) => sheet, // renamed or deleted since; the cells still paste
+    };
+    let origin = recalc::model::on_sheet(sheet.as_deref(), &origin);
     let changed = board
         .engine
         .paste_sources(&at, &origin, &block, Actor::Human)

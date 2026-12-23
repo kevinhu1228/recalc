@@ -16,6 +16,8 @@ pub struct Spec {
     pub size: Option<(u32, u32)>,
 }
 
+pub(crate) const UNEVEN: &str = "a chart's ranges need the same number of rows";
+
 pub(super) const SIG: &str = "chart(type, title, range, ...[, columns_wide, rows_tall])";
 pub(super) const WHAT: &str = "draw a \"column\", \"bar\", \"line\" or \"pie\" chart over the grid here; the first column names the points, and a column of words is counted";
 
@@ -62,6 +64,12 @@ pub(super) fn spec(args: &[Arg], lookup: &dyn Fn(&str) -> String) -> Result<Spec
     }
     if ranges.is_empty() {
         return Err(format!("which cells should it draw? {SIG}"));
+    }
+    // Side by side, or one under another in the same columns: see `chart::table`.
+    let alike = |of: fn(&Range) -> usize| ranges.iter().all(|r| of(r) == of(&ranges[0]));
+    let first = |r: &Range| cell_coord(split_meta(&r.cells[0]).0).map_or(0, |c| c.1 as usize);
+    if !alike(|r| r.cells.len() / r.cols) && !(alike(|r| r.cols) && alike(first)) {
+        return Err(UNEVEN.into());
     }
     let size = match sizes[..] {
         [] => None,

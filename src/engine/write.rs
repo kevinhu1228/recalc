@@ -27,8 +27,9 @@ impl Engine {
     }
 
     /// Paste copied cell contents with the top-left at `at`, shifting A1
-    /// references by the move as fill does. `None` entries leave the target
-    /// alone. Returns the cells it changed, as they were.
+    /// references by the move as fill does. A chart goes on drawing the cells
+    /// it did, as in Excel. `None` entries leave the target alone. Returns the
+    /// cells it changed, as they were.
     pub fn paste_sources(
         &mut self,
         at: &str,
@@ -38,7 +39,7 @@ impl Engine {
     ) -> Result<Vec<Was>> {
         // Copied from any sheet; unqualified references then mean the
         // destination's sheet, as in Excel.
-        let (Some((sheet, c0, r0)), Some((_, oc, or))) = (cell_coord(at), cell_coord(origin))
+        let (Some((sheet, c0, r0)), Some((from, oc, or))) = (cell_coord(at), cell_coord(origin))
         else {
             bail!("paste needs A1 anchors, got {at:?} from {origin:?}");
         };
@@ -52,6 +53,13 @@ impl Engine {
                 let target = on_sheet(sheet, &a1_name(c0 + c as u32, r0 + r as u32));
                 let shifted = if CellKind::of_source(content) == CellKind::Literal {
                     content.clone()
+                } else if charts::draws(content) {
+                    if from == sheet {
+                        content.clone()
+                    } else {
+                        let from = from.unwrap_or(&self.sheets.first);
+                        super::structure::refs_on(content, from)
+                    }
                 } else {
                     shift_refs(content, dc, dr)
                 };

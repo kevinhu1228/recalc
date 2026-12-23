@@ -132,7 +132,7 @@ pub fn table(blocks: Vec<Vec<Vec<Item>>>) -> Result<(Vec<Vec<Item>>, Option<bool
         all.extend(rest.into_iter().flatten());
         Ok((all, Some(false)))
     } else {
-        Err("the ranges of a chart need the same number of rows".into())
+        Err(expr::UNEVEN.into())
     }
 }
 
@@ -179,9 +179,8 @@ pub fn draw(
     while rows.last().is_some_and(blank) {
         rows.pop();
     }
-    while rows.first().is_some_and(blank) {
-        rows.remove(0);
-    }
+    let first = rows.iter().position(|r| !blank(r)).unwrap_or(0);
+    rows.drain(..first);
     let mut chart = Chart {
         kind,
         title: title.to_string(),

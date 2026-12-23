@@ -399,8 +399,10 @@ fn excel_chart(
     if chart.title.is_empty() {
         x.title().set_hidden();
     } else {
+        // As long as Excel lets a title be typed.
+        let title: String = chart.title.chars().take(255).collect();
         x.title()
-            .set_name(chart.title.as_str())
+            .set_name(title.as_str())
             .set_font(ChartFont::new().set_bold().set_size(12));
     }
     if kind != Kind::Pie {

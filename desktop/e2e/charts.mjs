@@ -225,6 +225,32 @@ await check("an exported workbook has the chart, linked to its cells", async (ap
   assert.match(xml, /Sales/);
 });
 
+await check("a slow click on a chart's button lands though its cells change under it", async (app) => {
+  await put(app, "A1", SALES);
+  await app.call("set_cell", { name: "E2", content: "= chart('column', 'Sales', A1:C4)" });
+  await chart(app, "E2").click({ position: { x: 100, y: 100 } });
+  const b = center(await chart(app, "E2").locator("[data-kind='line']").boundingBox());
+  await app.page.mouse.move(b.x, b.y);
+  await app.page.mouse.down();
+  await app.call("set_cell", { name: "B2", content: "$9,000" });
+  await app.page.waitForTimeout(200);
+  await app.page.mouse.up();
+  await until(async () => (await source(app, "E2")).includes('"line"'), { what: "the line", timeout: 4000 });
+});
+
+await check("numbers of any size draw, and the axis tells them apart", async (app) => {
+  await put(app, "A1", "k|v\na|1e308\nb|-1e308\nc|0");
+  await put(app, "B10", "v\n0.0000001\n0.0000002");
+  await app.call("set_cell", { name: "D2", content: "= chart('column', 'Big', A1:B4)" });
+  await app.call("set_cell", { name: "D15", content: "= chart('line', 'Small', B10:B12)" });
+  await chart(app, "D15").waitFor();
+  for (const n of ["D2", "D15"]) {
+    const ticks = await chart(app, n).locator(".chart-tick").allTextContents();
+    assert.ok(ticks.length > 2 && ticks.length < 12 && new Set(ticks).size === ticks.length, `${n}: ${ticks}`);
+    assert.doesNotMatch(await chart(app, n).innerHTML(), /NaN|Infinity/);
+  }
+});
+
 const failed = results.filter(([, r]) => r !== "ok");
 console.log(`\n${results.length - failed.length}/${results.length} ok`);
 process.exit(failed.length ? 1 : 0);

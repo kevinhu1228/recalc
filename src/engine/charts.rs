@@ -204,7 +204,11 @@ impl Engine {
         let source = self.content(name).unwrap_or_default();
         let was = vec![self.was(name), self.was(to)];
         self.delete_many(&[name.to_string()], by.clone())?;
-        self.set(to, &source, by)?;
+        if self.set(to, &source, by.clone()).is_err() {
+            // Back where it was: it would have drawn itself.
+            self.restore(&was, by)?;
+            bail!("{to} is one of the cells the chart draws; put it beside them");
+        }
         Ok(was)
     }
 
@@ -239,48 +243,64 @@ impl Engine {
         let mut was = Vec::new();
         for (c, r) in at.into_iter().rev() {
             let name = |c: u32| on_sheet(sheet, &a1_name(c, r));
-            was.extend(self.move_chart(&name(c), &name(c + 1), by.clone())?);
+            let moved = self.move_chart(&name(c), &name(c + 1), by.clone());
+            match moved {
+                Ok(w) => was.extend(w),
+                Err(e) => {
+                    self.restore(&once(was), by)?;
+                    return Err(e);
+                }
+            }
         }
-        // A cell one chart left and the next took was the first one's.
-        let mut seen = HashSet::new();
-        was.retain(|w| seen.insert(w.name.clone()));
-        Ok(was)
+        Ok(once(was))
     }
 
-    /// Charts that stay where they are when rows are sorted: a chart beside a
-    /// table isn't part of a row. One whose place another cell takes moves.
+    /// Charts that stay where they are when the rows in `dest` are sorted: one
+    /// beside the table isn't part of a row. In a column where those rows hold
+    /// anything else, charts move with their rows, so no two cells meet.
     pub(super) fn sorted_past(
         &self,
         sheet: Option<&str>,
         dest: &HashMap<u32, u32>,
     ) -> HashSet<String> {
-        let comes: HashMap<u32, u32> = dest.iter().map(|(from, to)| (*to, *from)).collect();
-        self.cells
-            .values()
-            .filter(|c| chart_cell(c))
-            .filter(|c| {
-                let Some((s, col, row)) = cell_coord(&c.name) else {
-                    return false;
-                };
-                let taken = comes.get(&row).is_some_and(|from| {
-                    let other = on_sheet(sheet, &a1_name(col, *from));
-                    self.cells.get(&other).is_some_and(|c| !chart_cell(c))
-                });
-                s == sheet && !taken
-            })
-            .map(|c| c.name.clone())
-            .collect()
+        let (mut charts, mut table) = (Vec::new(), HashSet::new());
+        for c in self.cells.values() {
+            let Some((s, col, row)) = cell_coord(&c.name) else {
+                continue;
+            };
+            if s != sheet {
+                continue;
+            }
+            if chart_cell(c) {
+                charts.push((col, c.name.clone()));
+            } else if dest.contains_key(&row) {
+                table.insert(col);
+            }
+        }
+        charts.retain(|(col, _)| !table.contains(col));
+        charts.into_iter().map(|(_, name)| name).collect()
     }
 }
 
+/// Undo pairs with each cell once, as it first was.
+fn once(mut was: Vec<Was>) -> Vec<Was> {
+    let mut seen = HashSet::new();
+    was.retain(|w| seen.insert(w.name.clone()));
+    was
+}
+
 fn chart_cell(c: &Cell) -> bool {
-    c.kind == CellKind::Expr
-        && c.source.as_deref().is_some_and(|s| {
-            let body = def_body(s).trim_start();
-            body.get(..5)
-                .is_some_and(|w| w.eq_ignore_ascii_case("chart"))
-                && body[5..].trim_start().starts_with('(')
-        })
+    c.kind == CellKind::Expr && c.source.as_deref().is_some_and(draws)
+}
+
+/// Whether a formula is a chart: `= chart(…)`.
+pub(super) fn draws(source: &str) -> bool {
+    let body = def_body(source).trim_start();
+    CellKind::of_source(source) == CellKind::Expr
+        && body
+            .get(..5)
+            .is_some_and(|w| w.eq_ignore_ascii_case("chart"))
+        && body[5..].trim_start().starts_with('(')
 }
 
 /// `area` grown over the filled cells that touch it, as far as they go.

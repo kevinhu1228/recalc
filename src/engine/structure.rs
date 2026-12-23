@@ -197,7 +197,10 @@ impl Engine {
                     continue; // a gap in what's repeated
                 };
                 let content = match (&next, &source.source) {
-                    (Some(next), _) => next(past),
+                    (Some(next), _) => match next(past) {
+                        Some(content) => content,
+                        None => break, // the pattern ends
+                    },
                     (None, None) => source.value.clone(),
                     (None, Some(src)) => {
                         let by = i64::from(i) - i64::from(along.0) - place as i64;
@@ -659,6 +662,33 @@ pub(super) fn shift_refs(src: &str, dcol: i64, drow: i64) -> String {
         out.push_str(meta);
         out.push('}');
         rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A formula with its bare A1 references put on `sheet`: what it reads there,
+/// it goes on reading from another sheet.
+pub(super) fn refs_on(src: &str, sheet: &str) -> String {
+    let on = |body: &str| -> Option<String> {
+        let (first, _) = body.split_once(':').unwrap_or((body, ""));
+        let (name, rest) = crate::model::ref_sheet(expr::split_meta(first.trim()).0)?;
+        A1Ref::parse(rest)?;
+        let body = body.trim();
+        name.is_none()
+            .then(|| format!("{}!{body}", crate::model::quote_sheet(sheet)))
+    };
+    let src = map_bare(src, &on);
+    // Those in braces.
+    let mut out = String::new();
+    let mut rest = src.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..=open]);
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('}') else { break };
+        let body = &rest[..close];
+        out.push_str(&on(body).unwrap_or_else(|| body.to_string()));
+        rest = &rest[close..];
     }
     out.push_str(rest);
     out

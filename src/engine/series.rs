@@ -16,7 +16,8 @@ const WEEKDAYS: [&str; 7] = [
 /// A pattern `seen` starts, as what comes `n` places after its last (from 1),
 /// or None when the cells are to be repeated instead. A number alone is
 /// repeated, as in Excel; a date, a day, a month or "Item 7" alone counts on.
-pub fn continues(seen: &[&str]) -> Option<Box<dyn Fn(usize) -> String>> {
+/// The pattern ends (None) where its dates or digits do.
+pub fn continues(seen: &[&str]) -> Option<Box<dyn Fn(usize) -> Option<String>>> {
     if seen.is_empty() || seen.iter().any(|s| s.trim().is_empty()) {
         return None;
     }
@@ -29,7 +30,15 @@ pub fn continues(seen: &[&str]) -> Option<Box<dyn Fn(usize) -> String>> {
         .or_else(|| numbered(&seen))
 }
 
-type Next = Option<Box<dyn Fn(usize) -> String>>;
+/// The `n`th after `last` by steps of `by`.
+fn on(last: i64, by: i64, n: usize) -> Option<i64> {
+    by.checked_mul(n as i64)?.checked_add(last)
+}
+
+/// The years a date can be read back in.
+const YEARS: std::ops::RangeInclusive<i64> = 1900..=9999;
+
+type Next = Option<Box<dyn Fn(usize) -> Option<String>>>;
 
 /// The step between each value and the next, when it's the same throughout;
 /// 1 for a value alone.
@@ -99,6 +108,9 @@ fn numbers(seen: &[&str]) -> Next {
     let (dollars, percent, last) = (first.dollars, first.percent, last.value);
     Some(Box::new(move |n| {
         let v = last + by * n as f64;
+        if v.abs() >= 1e15 {
+            return None; // past the digits a number keeps
+        }
         let mut text = format!("{:.places$}", v.abs());
         if commas {
             let (whole, rest) = text.split_at(text.find('.').unwrap_or(text.len()));
@@ -110,11 +122,11 @@ fn numbers(seen: &[&str]) -> Next {
         } else {
             ""
         };
-        format!(
+        Some(format!(
             "{minus}{}{text}{}",
             if dollars { "$" } else { "" },
             if percent { "%" } else { "" }
-        )
+        ))
     }))
 }
 
@@ -169,6 +181,12 @@ impl Style {
         }
     }
 
+    fn next(self, serial: i64) -> Option<String> {
+        YEARS
+            .contains(&dates::civil(serial).0)
+            .then(|| self.write(serial))
+    }
+
     fn write(self, serial: i64) -> String {
         let (y, m, d) = dates::civil(serial);
         let month = dates::MONTHS[m as usize - 1];
@@ -205,15 +223,15 @@ fn days(seen: &[&str]) -> Next {
         if let Some(by) = step(&months).filter(|by| *by != 0) {
             let from = *months.last()?;
             return Some(Box::new(move |n| {
-                let at = from + by * n as i64;
+                let at = on(from, by, n)?;
                 let (y, m) = (at.div_euclid(12), at.rem_euclid(12) + 1);
                 let long = dates::month_days(y, m);
-                style.write(dates::serial(y, m, if ends { long } else { day.min(long) }))
+                style.next(dates::serial(y, m, if ends { long } else { day.min(long) }))
             }));
         }
     }
     let by = step(&serials)?;
-    Some(Box::new(move |n| style.write(last + by * n as i64)))
+    Some(Box::new(move |n| style.next(on(last, by, n)?)))
 }
 
 /// `name` in a list of names, whole or cut to three letters, and which.
@@ -265,7 +283,7 @@ fn names(seen: &[&str]) -> Next {
         let list: Vec<&'static str> = list.to_vec();
         return Some(Box::new(move |n| {
             let name = list[(last + by * n as i64).rem_euclid(len) as usize];
-            capitals(if cut { &name[..3] } else { name }, &like)
+            Some(capitals(if cut { &name[..3] } else { name }, &like))
         }));
     }
     None
@@ -275,7 +293,7 @@ fn year(s: &str) -> Option<i64> {
     (s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse().ok())
         .flatten()
-        .filter(|y| (1900..=2999).contains(y))
+        .filter(|y| YEARS.contains(y))
 }
 
 /// `Jan 2026`, `January 2026`, `2026-01`.
@@ -302,16 +320,19 @@ fn months_of_years(seen: &[&str]) -> Next {
     let (by, last) = (step(&at)?, *at.last()?);
     let like = seen[0].split(' ').next().unwrap_or_default().to_string();
     Some(Box::new(move |n| {
-        let at = last + by * n as i64;
+        let at = on(last, by, n)?;
         let (y, m) = (at.div_euclid(12), at.rem_euclid(12) as usize);
+        if !YEARS.contains(&y) {
+            return None;
+        }
         if iso {
-            return format!("{y:04}-{:02}", m + 1);
+            return Some(format!("{y:04}-{:02}", m + 1));
         }
         let name = dates::MONTHS[m];
-        format!(
+        Some(format!(
             "{} {y}",
             capitals(if cut { &name[..3] } else { name }, &like)
-        )
+        ))
     }))
 }
 
@@ -361,20 +382,26 @@ fn quarters(seen: &[&str]) -> Next {
         step(&at)?
     };
     Some(Box::new(move |n| {
-        let at = last + by * n as i64;
+        let at = on(last, by, n)?;
         let (y, q) = (at.div_euclid(4), at.rem_euclid(4) + 1);
+        if place != Year::None && !YEARS.contains(&y) {
+            return None;
+        }
         let q = format!("{}{q}", if small { "q" } else { "Q" });
-        match &place {
+        Some(match &place {
             Year::None => q,
             Year::After(gap) => format!("{q}{gap}{y}"),
             Year::Before(gap) => format!("{y}{gap}{q}"),
-        }
+        })
     }))
 }
 
 /// Text ending in a number: `Week 1`, `INV-0042`. Zeros in front are kept.
 fn numbered(seen: &[&str]) -> Next {
     let read = |s: &str| -> Option<(String, i64, usize)> {
+        if crate::expr::parse_number(s).is_some() {
+            return None; // 1e3
+        }
         let at = s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
         let (words, digits) = s.split_at(at);
         if digits.is_empty() || digits.len() > 15 || !words.contains(char::is_alphabetic) {
@@ -402,7 +429,8 @@ fn numbered(seen: &[&str]) -> Next {
     let padded = found.iter().map(|f| f.2).max().unwrap_or(0);
     Some(Box::new(move |n| {
         // Counting down stops at 0 and turns back up, as in Excel.
-        format!("{words}{:0padded$}", (last + by * n as i64).abs())
+        let at = on(last, by, n)?.abs();
+        (at < 1_000_000_000_000_000).then(|| format!("{words}{at:0padded$}"))
     }))
 }
 
@@ -411,7 +439,20 @@ mod tests {
     use super::continues;
 
     fn next(seen: &[&str], n: usize) -> Vec<String> {
-        continues(seen).map_or(Vec::new(), |f| (1..=n).map(f).collect())
+        continues(seen).map_or(Vec::new(), |f| (1..=n).filter_map(f).collect())
+    }
+
+    #[test]
+    fn a_pattern_ends_where_its_dates_or_digits_do() {
+        assert_eq!(next(&["9999-12-30"], 3), ["9999-12-31"]);
+        assert_eq!(next(&["1900-01-03", "1900-01-02"], 3), ["1900-01-01"]);
+        assert_eq!(next(&["Nov 9999"], 3), ["Dec 9999"]);
+        assert_eq!(next(&["Q4 2999"], 1), ["Q1 3000"]);
+        assert!(next(&["1", "999999999999999"], 2).is_empty());
+        let far = continues(&["x1", "x999999999999999"]).unwrap();
+        assert_eq!(far(1_000_000), None);
+        // A number, not "1e" and a count.
+        assert!(continues(&["1e3"]).is_none());
     }
 
     #[test]

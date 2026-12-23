@@ -16,7 +16,7 @@ declare global {
   }
 }
 
-/** Commands whose `name`, `names`, `at`, `from`, `to`, `end` and `origin` are cells:
+/** Commands whose `name`, `names`, `at`, `from`, `to` and `end` are cells:
  * the window names them as the grid shows them (`A2` on the shown sheet,
  * `Sheet1!A2` elsewhere), the backend by full name (`Notes!A2`, `A2`). */
 const CELL_COMMANDS = new Set([
@@ -33,7 +33,7 @@ function backendArgs(cmd: string, args?: Record<string, unknown>): Record<string
   if (SHEET_COMMANDS.has(cmd)) return { ...args, sheet: board.sheet };
   if (!args || !CELL_COMMANDS.has(cmd)) return args;
   const out = { ...args };
-  for (const key of ["name", "at", "from", "to", "end", "origin"]) {
+  for (const key of ["name", "at", "from", "to", "end"]) {
     if (typeof out[key] === "string") out[key] = board.full(out[key] as string);
   }
   if (Array.isArray(out.names)) out.names = (out.names as string[]).map((n) => board.full(n));
@@ -80,8 +80,9 @@ export const pasteText = (at: string, text: string) =>
 /** Paste values as literal cells, whatever they start with; null skips a cell. */
 export const pasteValues = (at: string, block: Array<Array<string | null>>) =>
   invoke<number>("paste_values", { at, block });
-export const pasteCells = (at: string, origin: string, block: Array<Array<string | null>>) =>
-  invoke<number>("paste_cells", { at, origin, block });
+/** `origin` is on `sheet`, which needn't be shown any more. */
+export const pasteCells = (at: string, origin: string, sheet: string | null, block: Array<Array<string | null>>) =>
+  invoke<number>("paste_cells", { at, origin, sheet, block });
 export const trigger = (name: string) => invoke<void>("trigger", { name });
 export const stop = (name: string) => invoke<boolean>("stop", { name });
 export const stopAll = () => invoke<number>("stop_all");

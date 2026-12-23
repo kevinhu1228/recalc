@@ -13,6 +13,7 @@ mod charts;
 pub mod dates;
 mod functions;
 
+pub(crate) use charts::UNEVEN;
 pub use charts::{chart_spec, quoted, rewrite_chart, Change as ChartChange, Spec as ChartSpec};
 pub use functions::{docs, FuncDoc};
 

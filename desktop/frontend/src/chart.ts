@@ -55,14 +55,15 @@ export function niceScale(lo: number, hi: number, want = 5, whole = false): numb
     else if (hi < 0) hi = 0;
     else hi = 1;
   }
-  const rough = (hi - lo) / Math.max(1, want);
+  // Divided first: two numbers near the largest there is are farther apart than it.
+  const rough = hi / Math.max(1, want) - lo / Math.max(1, want);
   const power = 10 ** Math.floor(Math.log10(rough));
   let step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999) ?? power * 10;
   if (whole) step = Math.max(1, Math.ceil(step));
   const from = Math.floor(lo / step + 1e-9);
   const to = Math.ceil(hi / step - 1e-9);
   const ticks: number[] = [];
-  for (let i = from; i <= to; i++) ticks.push(Number((i * step).toPrecision(12)));
+  for (let i = from; i <= to; i++) ticks.push(Number(Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, i * step)).toPrecision(15)));
   return ticks;
 }
 
@@ -80,6 +81,13 @@ function writtenLike(chart: ChartData, ticks: number[]): Written {
   const f = cell?.format ?? {};
   const raw = cell?.value.trim() ?? "";
   const most = Math.max(...ticks.map(Math.abs));
+  // Ticks too big, too small or too close for the usual digits get what tells them apart.
+  const apart = (tick: (v: number) => string) => (v: number) => {
+    const step = Math.abs((ticks[1] ?? 0) - ticks[0]);
+    if (v !== 0 && (most >= 1e15 || step < 1e-6)) return v.toExponential();
+    if (new Set(ticks.map(tick)).size === ticks.length) return tick(v);
+    return v.toLocaleString(undefined, { maximumFractionDigits: Math.min(20, Math.max(0, Math.ceil(-Math.log10(step)) + 1)) });
+  };
   const plain = (v: number, places = 2) => v.toLocaleString(undefined, { maximumFractionDigits: places });
   const compact = (v: number) =>
     Math.abs(v) >= 10000 || most >= 10000 ? v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 }) : plain(v, most < 1 ? 4 : 2);
@@ -94,12 +102,12 @@ function writtenLike(chart: ChartData, ticks: number[]): Written {
     const money = (v: number) => formatValue(String(v), "currency", { currency: f.currency, decimals: f.decimals ?? (Number.isInteger(v) ? 0 : 2) });
     const symbol = f.num === "currency" ? (/[^\d\s.,-]+/.exec(money(0))?.[0] ?? "") : (sign ?? "");
     const put = (v: number, text: string) => `${v < 0 ? "-" : ""}${symbol}${text.replace("-", "")}`;
-    return { tick: (v) => put(v, compact(v)), full: (v) => (f.num === "currency" ? money(v) : put(v, plain(v))) };
+    return { tick: (v) => put(v, apart(compact)(v)), full: (v) => (f.num === "currency" ? money(v) : put(v, plain(v))) };
   }
   if (!chart.counted && (f.num === "number" || f.num === "integer")) {
-    return { tick: compact, full: (v) => formatValue(String(v), f.num, { decimals: f.decimals }) };
+    return { tick: apart(compact), full: (v) => formatValue(String(v), f.num, { decimals: f.decimals }) };
   }
-  return { tick: compact, full: (v) => plain(v, 4) };
+  return { tick: apart(compact), full: (v) => (v !== 0 && (Math.abs(v) < 1e-4 || Math.abs(v) >= 1e15) ? v.toExponential() : plain(v, 4)) };
 }
 
 // ---- names ----
@@ -187,7 +195,7 @@ function drawAxes(chart: ChartData, w: number, h: number): Drawn {
   const [min, max] = [ticks[0], ticks[ticks.length - 1]];
   const num = writtenLike(chart, ticks);
   const labels = axisLabels(chart.labels);
-  const longest = Math.max(1, ...labels.map((l) => l.length));
+  const longest = labels.reduce((most, l) => Math.max(most, l.length), 1);
   const tickW = Math.max(...ticks.map((t) => num.tick(t).length)) * (CHAR + 1);
 
   let left = flat ? Math.min(w * 0.38, longest * CHAR + 14) : tickW + 12;
@@ -202,11 +210,13 @@ function drawAxes(chart: ChartData, w: number, h: number): Drawn {
   // The first one leans out over the axis' numbers: give it some room.
   if (lean) left = Math.max(left, Math.min(w * 0.16, Math.min(leanChars, labels[0].length) * across - band0 / 2));
   const plotW = Math.max(10, w - left - right);
-  const top = 10;
+  // A few bars carry their numbers; many leave it to the axis and pointer.
+  const numbered = !line && series.length === 1 && n <= 12;
+  const top = numbered && !flat ? 18 : 10;
   const plotH = Math.max(10, h - top - bottom);
   const band = (flat ? plotH : plotW) / Math.max(1, n);
   const place = (v: number) => {
-    const t = (v - min) / (max - min || 1);
+    const t = (v / 2 - min / 2) / (max / 2 - min / 2 || 1);
     return flat ? left + t * plotW : top + plotH - t * plotH;
   };
   const middle = (i: number) => (flat ? top : left) + band * (i + 0.5);
@@ -232,7 +242,7 @@ function drawAxes(chart: ChartData, w: number, h: number): Drawn {
       : lean
         ? el("text", { x: middle(i) + 3, y: h - bottom + 13, "text-anchor": "end", transform: `rotate(-38 ${middle(i) + 3} ${h - bottom + 13})` }, "chart-name")
         : el("text", { x: middle(i), y: h - 5, "text-anchor": "middle" }, "chart-name");
-    text.textContent = clip(name, flat ? Math.floor((left - 12) / CHAR) : lean ? Math.min(leanChars, Math.floor((middle(i) - 6) / across)) : Math.max(3, Math.floor((band * every - 4) / CHAR)));
+    text.textContent = clip(name, flat ? Math.floor((left - 12) / CHAR) : lean ? Math.min(leanChars, Math.floor((middle(i) - 6) / across)) : Math.max(3, Math.floor(Math.min(band * every - 4, 2 * (middle(i) + 4)) / CHAR)));
     svg.append(text);
   });
 
@@ -262,8 +272,6 @@ function drawAxes(chart: ChartData, w: number, h: number): Drawn {
     const gap = series.length > 1 ? 2 : 0;
     const thick = Math.max(1, Math.min(24, (band * 0.76 - gap * (series.length - 1)) / series.length));
     const group = thick * series.length + gap * (series.length - 1);
-    // A few bars carry their numbers; many leave it to the axis and pointer.
-    const numbered = series.length === 1 && n <= 12;
     series.forEach((s, k) => {
       s.values.forEach((v, i) => {
         if (v === null) return;
@@ -628,7 +636,11 @@ function kindSwitch(name: string, kind: ChartKind): HTMLElement {
     b.setAttribute("aria-label", label);
     b.setAttribute("aria-pressed", String(id === kind));
     b.append(icon(`chart_${id}`, 14));
-    b.onclick = () => id !== kind && handlers.restyle(name, { kind: id });
+    // On the press: a cell changing before the release draws the button anew. The
+    // keyboard's click has no press.
+    const pick = () => id !== kind && handlers.restyle(name, { kind: id });
+    b.onmousedown = (e) => e.button === 0 && pick();
+    b.onclick = (e) => e.detail === 0 && pick();
     group.append(b);
   }
   return group;
@@ -656,8 +668,8 @@ function press(e: MouseEvent, cell: Cell, root: HTMLElement) {
     return;
   }
   if (!selected) handlers.select(name);
-  // Selecting it drew it again.
-  const view = shown.get(name)?.el ?? root;
+  // Selecting it drew it again, and so does a cell changing before the pointer moves.
+  let view = root;
   const resizing = !!t.closest(".chart-grip");
   const from = { x: e.clientX, y: e.clientY };
   const box = on.box(name, cell.chart?.size ?? USUAL_SIZE);
@@ -668,6 +680,7 @@ function press(e: MouseEvent, cell: Cell, root: HTMLElement) {
     if (busy !== name) {
       if (Math.hypot(dx, dy) < 4) return;
       busy = name;
+      view = shown.get(name)?.el ?? root;
       view.classList.add(resizing ? "resizing" : "moving");
     }
     if (resizing) {
