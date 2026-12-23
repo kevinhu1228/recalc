@@ -55,6 +55,8 @@ pub struct Server {
     /// Serving a headless cell agent (`recalc mcp --cell`). It runs without a
     /// shell and reads untrusted documents, so it may not write or run `$`/`!` cells.
     cell_agent: bool,
+    /// The other cells its run answers (`per='row'`): it may cite for them.
+    with: Vec<String>,
     waiters: Vec<Waiter>,
     /// Per connection: each cell it read, with the value it last saw.
     reads: HashMap<u64, HashMap<String, String>>,
@@ -95,14 +97,17 @@ impl Server {
             agents: HashMap::new(),
             default_id,
             cell_agent: false,
+            with: Vec::new(),
             waiters: Vec::new(),
             reads: HashMap::new(),
         })
     }
 
     /// This server serves a headless cell agent: no `$`/`!` writes or runs.
-    pub fn for_cell_agent(mut self) -> Server {
+    /// `with` are the other cells of its row the run answers.
+    pub fn for_cell_agent(mut self, with: Vec<String>) -> Server {
         self.cell_agent = true;
+        self.with = with;
         self
     }
 
@@ -297,8 +302,14 @@ impl Server {
             } else {
                 self.refuse_if_verified(&name, "citation")
             })
-            .and_then(|()| self.refuse_outside(std::slice::from_ref(&name), "citation"))
-            .and_then(|()| self.cite_cell(&args, by)),
+            .and_then(|()| {
+                if self.answers_too(&name) {
+                    // Cited as that cell's own agent, which this run is.
+                    return self.cite_cell(&args, Actor::Agent(name.clone()));
+                }
+                self.refuse_outside(std::slice::from_ref(&name), "citation")?;
+                self.cite_cell(&args, by)
+            }),
             "get_range" => {
                 let r = get_range(&self.engine, &args);
                 if r.is_ok() {
@@ -604,15 +615,16 @@ fn negotiate(requested: Option<&str>) -> &'static str {
 pub async fn serve_stdio(
     dir: &Path,
     default_id: Option<String>,
-    cell_agent: bool,
+    // For a headless cell agent, the other cells its run answers.
+    cell_agent: Option<Vec<String>>,
     depth: u32,
 ) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut server = Server::new(dir, default_id)?;
     server.engine.set_depth(depth);
     server.engine.set_hand_off_runs(true);
-    if cell_agent {
-        server = server.for_cell_agent();
+    if let Some(with) = cell_agent {
+        server = server.for_cell_agent(with);
     }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();

@@ -3344,6 +3344,7 @@ async fn a_spent_budget_holds_the_queue_but_not_a_cell_run_by_hand() {
     }
     // A1 has run already and reported what it cost.
     e.cells.get_mut("A1").unwrap().usage = Some(crate::model::Usage {
+        cells: None,
         input_tokens: 1,
         output_tokens: 1,
         cost_usd: Some(0.6),
@@ -5721,4 +5722,219 @@ async fn a_cell_deleted_on_disk_while_it_runs_stops_quietly() {
     // The place is free for another.
     e.set("A1", "2", Actor::Human).unwrap();
     assert_eq!(value(&e, "B1"), "2!");
+}
+
+/// An agent that logs each run and prints `answers.json` for a shared one.
+/// A run of one cell gets a plain answer.
+fn row_agents(extra: &str) -> (tempfile::TempDir, Engine) {
+    let (dir, e) = engine_with_agents(&format!(
+        "max_agents = 1\n[agents]\nrow = \"echo run >> runs.log; printf %s {{task}} > task.txt; {extra} if grep -q 'Task 2' task.txt; then cat answers.json; else echo alone; fi\"\n"
+    ));
+    std::fs::write(
+        dir.path().join("answers.json"),
+        r#"Here you go: {"B2": "Yes", "C2": 60, "D2": "Ohio"}"#,
+    )
+    .unwrap();
+    (dir, e)
+}
+
+fn runs(dir: &tempfile::TempDir) -> usize {
+    std::fs::read_to_string(dir.path().join("runs.log"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+fn names(of: &[&str]) -> Vec<String> {
+    of.iter().map(|s| s.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_rows_questions_share_one_run() {
+    let (dir, mut e) = row_agents("");
+    e.set("A2", "a.txt", Actor::Human).unwrap();
+    for (c, q) in [("B2", "first?"), ("C2", "second?"), ("D2", "third?")] {
+        e.set(c, &format!("@row('{q} {{$A2}}', per='row')"), Actor::Human)
+            .unwrap();
+    }
+    let all = names(&["B2", "C2", "D2"]);
+    let ran = e.trigger_many(&all, Actor::Human, false);
+    assert_eq!(ran.ran, all);
+    assert_eq!(e.agent_load(), (1, 0), "one agent has all three");
+    e.drain().await.unwrap();
+    assert_eq!(runs(&dir), 1);
+    assert_eq!(e.cells["B2"].value, "Yes");
+    assert_eq!(e.cells["C2"].value, "60");
+    assert_eq!(e.cells["D2"].value, "Ohio");
+    let task = std::fs::read_to_string(dir.path().join("task.txt")).unwrap();
+    for part in ["for cell C2:\nsecond? a.txt", "cells B2, C2, D2"] {
+        assert!(task.contains(part), "{part:?} in {task}");
+    }
+
+    // One cell on its own runs as it always has.
+    e.trigger("C2", Actor::Human).unwrap();
+    e.drain().await.unwrap();
+    assert_eq!((runs(&dir), e.cells["C2"].value.as_str()), (2, "alone"));
+}
+
+#[tokio::test]
+async fn cells_without_per_row_keep_a_run_each() {
+    let (dir, mut e) = row_agents("");
+    for c in ["B2", "C2"] {
+        e.set(c, "@row('q')", Actor::Human).unwrap();
+    }
+    e.set("D2", "@row('q', per='row')", Actor::Human).unwrap();
+    e.set("D3", "@row('q', per='row')", Actor::Human).unwrap();
+    e.trigger_many(&names(&["B2", "C2", "D2", "D3"]), Actor::Human, false);
+    e.drain().await.unwrap();
+    assert_eq!(runs(&dir), 4, "nothing to share, another row included");
+}
+
+#[tokio::test]
+async fn an_answer_missing_from_a_rows_run_is_the_only_gap() {
+    let (dir, mut e) = row_agents("");
+    std::fs::write(dir.path().join("answers.json"), r#"{"B2": "Yes"}"#).unwrap();
+    for c in ["B2", "C2"] {
+        e.set(c, "@row('q', per='row')", Actor::Human).unwrap();
+    }
+    let all = names(&["B2", "C2"]);
+    e.trigger_many(&all, Actor::Human, false);
+    e.drain().await.unwrap();
+    assert_eq!(e.cells["B2"].state, CellState::Ok);
+    assert!(
+        matches!(&e.cells["C2"].state, CellState::Error(m) if m.contains("not this one")),
+        "{:?}",
+        e.cells["C2"].state
+    );
+    // Running the row again asks only for what's missing.
+    let again = e.trigger_many(&all, Actor::Human, false);
+    assert_eq!(again.ran, names(&["C2"]));
+    e.drain().await.unwrap();
+    assert_eq!(e.cells["C2"].value, "alone");
+}
+
+#[tokio::test]
+async fn a_question_about_another_answer_waits_for_it() {
+    let (dir, mut e) = row_agents("");
+    e.set("B2", "@row('q', per='row')", Actor::Human).unwrap();
+    e.set("C2", "@row('q', per='row')", Actor::Human).unwrap();
+    e.set("D2", "@row('is {B2} right?', per='row')", Actor::Human)
+        .unwrap();
+    e.trigger_many(&names(&["B2", "C2", "D2"]), Actor::Human, false);
+    e.drain().await.unwrap();
+    assert_eq!(runs(&dir), 2);
+    assert_eq!(e.cells["D2"].value, "alone");
+    let task = std::fs::read_to_string(dir.path().join("task.txt")).unwrap();
+    assert!(task.contains("is Yes right?"), "{task}");
+}
+
+#[tokio::test]
+async fn stopping_one_cell_of_a_shared_run_spares_the_rest() {
+    let (dir, mut e) = row_agents("sleep 0.5;");
+    for c in ["B2", "C2", "D2"] {
+        e.set(c, "@row('q', per='row')", Actor::Human).unwrap();
+    }
+    let all = names(&["B2", "C2", "D2"]);
+    e.trigger_many(&all, Actor::Human, false);
+    // The cell the run reports under is no different from the others.
+    assert!(e.stop("B2", Actor::Human).unwrap());
+    e.drain().await.unwrap();
+    assert_eq!(e.cells["B2"].state, CellState::Stale);
+    assert_eq!(e.cells["B2"].value, "");
+    assert_eq!(e.cells["C2"].value, "60");
+    assert_eq!(e.cells["D2"].value, "Ohio");
+
+    // All of them stopped, the program is too.
+    let (_d, mut e) = row_agents("sleep 20;");
+    for c in ["B2", "C2"] {
+        e.set(c, "@row('q', per='row')", Actor::Human).unwrap();
+    }
+    e.trigger_many(&names(&["B2", "C2"]), Actor::Human, false);
+    let started = std::time::Instant::now();
+    assert_eq!(e.stop_all(Actor::Human).unwrap(), 2);
+    e.drain().await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_shared_run_that_fails_says_so_on_every_cell() {
+    let (_d, mut e) =
+        engine_with_agents("[agents]\nghost = \"no-such-binary-for-recalc {task}\"\n");
+    for c in ["B2", "C2"] {
+        e.set(c, "@ghost('q', per='row')", Actor::Human).unwrap();
+    }
+    e.trigger_many(&names(&["B2", "C2"]), Actor::Human, false);
+    e.drain().await.unwrap();
+    for c in ["B2", "C2"] {
+        assert!(
+            matches!(&e.cells[c].state, CellState::Error(m) if m.contains("command not found")),
+            "{:?}",
+            e.cells[c].state
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rows_run_holds_each_answer_to_its_own_type_and_splits_the_cost() {
+    let (dir, mut e) = engine_with_agents("[agents]\nrow = \"cat result.json\"\n");
+    std::fs::write(
+        dir.path().join("result.json"),
+        r#"{"type":"result","is_error":false,"result":"{\"B2\":\"yes\",\"C2\":\"about sixty\"}","session_id":"s-1","num_turns":3,"total_cost_usd":0.10,"usage":{"input_tokens":101,"output_tokens":7}}"#,
+    )
+    .unwrap();
+    for (c, kind) in [("B2", AnswerKind::YesNo), ("C2", AnswerKind::Number)] {
+        e.set(c, "@row('q', per='row')", Actor::Human).unwrap();
+        e.set_answer_type(
+            c,
+            Some(AnswerType {
+                kind,
+                options: vec![],
+                strict: true,
+                allows_not_found: true,
+            }),
+        )
+        .unwrap();
+    }
+    e.trigger_many(&names(&["B2", "C2"]), Actor::Human, false);
+    e.drain().await.unwrap();
+    assert_eq!(e.cells["B2"].value, "Yes");
+    assert!(
+        matches!(&e.cells["C2"].state, CellState::Error(m) if m.contains("answer type")),
+        "{:?}",
+        e.cells["C2"].state
+    );
+    let usage = |c: &str| e.cells[c].usage.clone().unwrap();
+    assert_eq!(usage("B2").input_tokens + usage("C2").input_tokens, 101);
+    assert_eq!(usage("B2").cells, Some(2));
+    assert!((e.spent() - 0.10).abs() < 1e-9);
+    assert_eq!(e.cells["B2"].session_id, e.cells["C2"].session_id);
+
+    // Continued from B2, that conversation can correct C2 and keep its prompt.
+    e.set("C2", "60", Actor::Agent("B2".into())).unwrap();
+    assert_eq!(e.cells["C2"].value, "60");
+    assert_eq!(e.cells["C2"].kind, CellKind::AgentCall);
+}
+
+#[tokio::test]
+async fn a_usage_limit_puts_the_whole_row_back_in_line() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/agents/claude-2.1.280/rate-limit.synthetic.json"
+    );
+    let (dir, mut e) = row_agents(&format!(
+        "if [ ! -f .tried ]; then touch .tried; cat {fixture}; exit; fi;"
+    ));
+    for c in ["B2", "C2"] {
+        e.set(c, "@row('q', per='row')", Actor::Human).unwrap();
+    }
+    e.trigger_many(&names(&["B2", "C2"]), Actor::Human, false);
+    e.drain().await.unwrap();
+    assert_eq!(Vec::from(e.agent_queue.clone()), names(&["B2", "C2"]));
+    e.agents_paused_until = Some(1);
+    assert!(e.lift_expired_hold().unwrap());
+    e.drain().await.unwrap();
+    assert_eq!(runs(&dir), 2, "one run hit the limit, one answered");
+    assert_eq!(e.cells["B2"].value, "Yes");
+    assert_eq!(e.cells["C2"].value, "60");
 }

@@ -51,6 +51,9 @@ pub enum Cmd {
         /// the cell's name, and it may not write or run `$`/`!` cells
         #[arg(long, conflicts_with = "id")]
         cell: Option<String>,
+        /// Another cell of the row the same run answers; it may cite for it
+        #[arg(long = "with", requires = "cell")]
+        with: Vec<String>,
         /// How many agents deep this client is (recalc sets it; see `--cell`)
         #[arg(long, default_value_t = 0)]
         depth: u32,
@@ -357,7 +360,12 @@ pub async fn run(cmd: Cmd) -> Result<Option<std::path::PathBuf>> {
             engine.resolve_decision(&name, choice, me())?;
             engine.drain().await?;
         }
-        Cmd::Mcp { id, cell, depth } => {
+        Cmd::Mcp {
+            id,
+            cell,
+            with,
+            depth,
+        } => {
             let cell_agent = cell.is_some();
             // A cell's live session exports RECALC_AGENT: its writes carry the
             // cell's name, as its shell's do, so an answer in its own cell is one.
@@ -365,7 +373,7 @@ pub async fn run(cmd: Cmd) -> Result<Option<std::path::PathBuf>> {
                 Actor::Agent(id) => Some(id),
                 _ => None,
             });
-            crate::mcp::serve_stdio(&dir, cell.or(id), cell_agent, depth).await?;
+            crate::mcp::serve_stdio(&dir, cell.or(id), cell_agent.then_some(with), depth).await?;
             // The server's engine has shut down. Exit now: after a signal, the
             // runtime would otherwise wait on the stdin read for as long as the
             // client keeps the pipe open.

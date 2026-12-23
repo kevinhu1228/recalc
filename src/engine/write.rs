@@ -292,12 +292,20 @@ impl Engine {
     /// no printed answer to land): its answer becomes the value, as a run's
     /// does, and the person's prompt stays.
     pub(super) fn own_answer(&self, name: &str, content: &str, by: &Actor) -> bool {
-        (matches!(by, Actor::Agent(id) if id == name) || self.answering.as_deref() == Some(name))
+        (matches!(by, Actor::Agent(id) if id == name || self.same_conversation(id, name))
+            || self.answering.as_deref() == Some(name))
             && CellKind::of_source(content) == CellKind::Literal
             && self
                 .cells
                 .get(name)
                 .is_some_and(|c| c.kind == CellKind::AgentCall)
+    }
+
+    /// Whether two agent cells were answered in one conversation (`per='row'`).
+    /// Continued from either, it's the agent of both.
+    pub(super) fn same_conversation(&self, a: &str, b: &str) -> bool {
+        let id = |n: &str| self.cells.get(n).and_then(|c| c.session_id.as_deref());
+        id(a).is_some_and(|a| id(b) == Some(a))
     }
 
     /// A verified cell's own agent answering it during a refresh: `settle`

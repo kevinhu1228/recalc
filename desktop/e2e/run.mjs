@@ -303,7 +303,7 @@ await check("a question column asks about the column you pick: documents in B ar
     await app.page.waitForSelector("#overlay", { state: "hidden" });
     await ask("When does it renew?", "2", "fast");
     await until(async () => (await cellOf(app, "E2"))?.source, { what: "E2's prompt" });
-    assert.match((await cellOf(app, "E2")).source, /", model='fast'\)$/);
+    assert.match((await cellOf(app, "E2")).source, /", model='fast', per='row'\)$/);
   } finally {
     await app.close();
   }

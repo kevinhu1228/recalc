@@ -7,6 +7,30 @@ impl Engine {
     /// on the cell. The question is asked as the cell's agent, not the run's MCP
     /// id, so the agent can't answer it itself.
     pub(super) fn stream_event(&mut self, name: String, gen: u64, ev: stream::Event) -> Result<()> {
+        // A shared run reports for all its cells; a question sits on the first
+        // one still waiting for it.
+        let (name, gen) = match self.shared_runs.get(&(name.clone(), gen)) {
+            None => (name, gen),
+            Some(cells) => {
+                let live: Vec<(String, u64)> = cells
+                    .iter()
+                    .filter(|(n, g)| self.run_gen.get(n) == Some(g))
+                    .cloned()
+                    .collect();
+                let Some(first) = live.first().cloned() else {
+                    return Ok(());
+                };
+                if let stream::Event::Activity(what) = &ev {
+                    for (n, _) in &live[1..] {
+                        if let Some(cell) = self.cells.get_mut(n) {
+                            cell.activity = Some(what.clone());
+                            self.touched.insert(n.clone());
+                        }
+                    }
+                }
+                first
+            }
+        };
         if self.run_gen.get(&name) != Some(&gen) {
             return Ok(()); // a run that was stopped or superseded; the reply drops
         }

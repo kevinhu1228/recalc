@@ -180,13 +180,15 @@ To start one, choose File → New Board… → Document grid from a folder. Each
 
 It writes the header, the prompts, and the number format for you, from a library of columns you can add to. Run Column (⌥⌘↩) or Run Selection then starts the agents. Runs queue under `max_agents` (four by default), so fifty prompts don't mean fifty processes.
 
+**One agent per row.** Questions you run together on a row are answered by one agent, which reads the document once and fills in every cell. Each answer still has its own citation, answer type and Verify, and the cost is split between them. If one answer doesn't come back, running the row again asks only for that one. A question that reads another answer in the row waits for it and runs after.
+
 The same grid by hand is one formula, filled down and right:
 
 ```
-B2 = @claude('{instructions} Document: {$A2}. Question: {B$1}')
+B2 = @claude('{instructions} Document: {$A2}. Question: {B$1}', per='row')
 ```
 
-`{B$1}` keeps its row (the question) and `{$A2}` keeps its column (the document), so every cell gets its own pair. File → Import Files as Rows… puts a folder's documents down column A.
+`{B$1}` keeps its row (the question) and `{$A2}` keeps its column (the document), so every cell gets its own pair. File → Import Files as Rows… puts a folder's documents down column A. `per='row'` is what shares the agent: take it out of a prompt and that cell gets an agent of its own, which you may want for a second opinion that hasn't seen the other answers. Boards made before this keep an agent per cell until you add it.
 
 **Citations.** Every answer carries the file and passage the agent relied on. recalc checks that the passage is really in the file. If it isn't, the cell is marked, the problem is listed in Needs You, and the agent is told so it can quote the document's exact words. A cited cell shows a small quote mark, and the Inspector shows the passage. Show Source (⌥⌘S) opens the document beside the grid with the passage highlighted.
 

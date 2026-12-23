@@ -81,7 +81,7 @@ const AGENTS: Array<[string, string]> = [
   ["@codex('fix the flaky test')", "the same with Codex; the agent can read and write cells while it runs"],
   ["@pi('summarize {A2}')", "the same with pi (experimental), on whichever provider and model you signed it in to"],
   ["@claude('summarize {A2}', model='haiku')", "the same on another model: an alias from [models] in config.toml or the agent's own name for it; {B2.model} reads the model that ran"],
-  ["@claude('{B$1} Document: {$A2}')", "a document grid: fill this across a block, then Run Selection"],
+  ["@claude('{B$1} Document: {$A2}', per='row')", "a document grid: fill this across a block, then Run Selection. per='row' has one agent answer a row's questions together, reading the document once; without it, every cell gets an agent of its own"],
   ["The quote mark (”) on a cell", "the agent attached the passage its answer rests on; the inspector shows it, Show Source opens the document"],
   ["Answer Type… on a cell", "yes/no, a date, a number, one of a set; an agent's answer that doesn't fit is sent back. Add Question Column sets it, or set it by hand"],
   ["Typing in a typed cell", "it offers what the cell takes: its options or Yes and No (▾ on the cell lists them), or the date you typed (\"oct 3\") as YYYY-MM-DD, with a calendar; a value of yours that doesn't fit is kept, and the inspector says what the cell takes"],

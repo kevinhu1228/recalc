@@ -139,6 +139,9 @@ export interface Usage {
   turns?: number | null;
   /** The model that did the run (reported, else the one model= asked for). */
   model?: string | null;
+  /** How many cells the run answered, when more than one (`per='row'`); the
+   * tokens and cost are this cell's share. */
+  cells?: number | null;
 }
 
 /** An input a live session was given that has since changed. */

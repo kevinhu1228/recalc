@@ -355,6 +355,15 @@ pub fn emit_changes(app: &AppHandle, board: &mut Board) {
     let _ = app.emit("board", delta_snapshot(board, &ptys, &changed));
 }
 
+/// `emit_changes`, with `name` sent too: its live session started or ended,
+/// which changes what the window shows for it but not the cell.
+pub fn emit_session(app: &AppHandle, board: &mut Board, name: &str) {
+    let mut changed = board.engine.take_changed();
+    changed.insert(name.to_string());
+    let ptys = app.state::<pty::Ptys>();
+    let _ = app.emit("board", delta_snapshot(board, &ptys, &changed));
+}
+
 /// Like `emit_changes`, but always sends: board status (such as the agent
 /// budget) rides on every snapshot and may change with no cell changing.
 pub fn emit_status(app: &AppHandle, board: &mut Board) {

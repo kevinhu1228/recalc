@@ -470,13 +470,15 @@ impl Store {
 
     /// `.recalc/mcp-cell-<name>.json`, for a headless run of agent cell `name`:
     /// writes carry the cell's name and shell access through the grid is off.
-    pub fn ensure_mcp_config_for_cell(&self, name: &str, depth: u32) -> Result<PathBuf> {
-        check_name(name)?;
-        let depth = depth.to_string();
-        self.write_mcp_config(
-            self.mcp_cell_config_path(name),
-            &["mcp", "--cell", name, "--depth", &depth],
-        )
+    ///
+    /// `names` are the cells the run answers, the one it writes as first.
+    pub fn ensure_mcp_config_for_cell(&self, names: &[String], depth: u32) -> Result<PathBuf> {
+        for name in names {
+            check_name(name)?;
+        }
+        let args = crate::agent::mcp_args(names, depth);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.write_mcp_config(self.mcp_cell_config_path(&names[0]), &args)
     }
 
     pub fn mcp_cell_config_path(&self, name: &str) -> PathBuf {
@@ -1520,7 +1522,7 @@ mod tests {
     #[test]
     fn pi_gets_its_extension_and_the_instructions_beside_every_mcp_config() {
         let (_dir, store) = store();
-        let config = store.ensure_mcp_config_for_cell("B2", 1).unwrap();
+        let config = store.ensure_mcp_config_for_cell(&["B2".into()], 1).unwrap();
         let ext = config.with_file_name(PI_EXTENSION);
         assert!(std::fs::read_to_string(&ext)
             .unwrap()

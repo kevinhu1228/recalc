@@ -71,6 +71,9 @@ pub struct Engine {
     /// Progress events from streaming agent runs, tagged with cell and run generation.
     stream_tx: mpsc::UnboundedSender<(String, u64, stream::Event)>,
     stream_rx: mpsc::UnboundedReceiver<(String, u64, stream::Event)>,
+    /// The cells a shared run in flight answers, by the cell and generation
+    /// its progress is reported under.
+    shared_runs: HashMap<(String, u64), Vec<(String, u64)>>,
     /// Per cell, the agent run waiting on the answer to the cell's open question.
     pending_asks: HashMap<String, tokio::sync::oneshot::Sender<stream::Answer>>,
     runs_rx: mpsc::UnboundedReceiver<RunDone>,
@@ -239,6 +242,11 @@ pub struct Console {
 struct RunDone {
     name: String,
     gen: u64,
+    /// The other cells of its row the run answers (`per='row'`), each with
+    /// its run generation.
+    with: Vec<(String, u64)>,
+    /// This cell's part of a shared run's output, already taken apart.
+    parsed: Option<Result<agent::Parsed, agent::AgentError>>,
     /// An `@` run: frees an agent slot when it lands, superseded or not.
     agent: bool,
     result: Result<exec::Output, String>,
@@ -277,6 +285,7 @@ impl Engine {
             runs_rx,
             stream_tx,
             stream_rx,
+            shared_runs: HashMap::new(),
             pending_asks: HashMap::new(),
             activity: VecDeque::new(),
             active,

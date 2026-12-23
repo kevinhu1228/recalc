@@ -210,26 +210,121 @@ impl Engine {
 
     pub(super) fn apply_run(&mut self, done: RunDone) -> Result<()> {
         let agent = done.agent;
-        if agent {
-            self.agents_running -= 1;
-            // Decide on a hold before the next queued cell starts.
-            if let Ok(out) = &done.result {
-                if let Err(e) = agent::parse_output(out.stdout.trim()) {
-                    if e.rate_limited {
-                        self.pause_agents(e.resets_at);
-                        if self.requeue_limited(&done)? {
-                            return Ok(());
-                        }
-                    }
+        if !agent {
+            return self.apply_result(done);
+        }
+        self.agents_running -= 1;
+        self.shared_runs.remove(&(done.name.clone(), done.gen));
+        let parsed = done
+            .result
+            .as_ref()
+            .ok()
+            .map(|out| agent::parse_output(out.stdout.trim()));
+        let limited = match &parsed {
+            Some(Err(e)) if e.rate_limited => Some(e.resets_at),
+            _ => None,
+        };
+        let mut parts = self.split_run(done, parsed);
+        // Decide on a hold before the next queued cell starts.
+        if let Some(resets_at) = limited {
+            self.pause_agents(resets_at);
+            // Requeued at the front, last first, so the row keeps its order.
+            let mut rest = Vec::new();
+            for part in parts.into_iter().rev() {
+                if !self.requeue_limited(&part)? {
+                    rest.insert(0, part);
                 }
             }
+            if rest.is_empty() {
+                return Ok(());
+            }
+            parts = rest;
         }
-        let applied = self.apply_result(done);
+        let mut applied = Ok(());
+        for part in parts {
+            applied = applied.and(self.apply_result(part));
+        }
         // After the answer lands, so a cell queued behind it sees it.
-        if agent {
-            self.start_queued()?;
-        }
+        self.start_queued()?;
         applied
+    }
+
+    /// A finished run as one result per cell it answered. A run of one cell is
+    /// passed on whole.
+    fn split_run(
+        &self,
+        mut done: RunDone,
+        parsed: Option<Result<agent::Parsed, agent::AgentError>>,
+    ) -> Vec<RunDone> {
+        let with = std::mem::take(&mut done.with);
+        if with.is_empty() {
+            return vec![done];
+        }
+        let cells: Vec<(String, u64)> = std::iter::once((done.name.clone(), done.gen))
+            .chain(with)
+            .collect();
+        // What it cost is shared by the cells still waiting for it.
+        let live: Vec<String> = cells
+            .iter()
+            .filter(|(n, g)| self.run_gen.get(n) == Some(g))
+            .map(|(n, _)| n.clone())
+            .collect();
+        // Printed nothing (the program is missing, say): each cell reports it
+        // as a run of its own would.
+        let answered = parsed
+            .and_then(Result::ok)
+            .filter(|p| !p.text.is_empty() || p.session_id.is_some());
+        let answers = answered.as_ref().map(|p| {
+            let names: Vec<String> = cells.iter().map(|(n, _)| n.clone()).collect();
+            agent::split_answers(&p.text, &names)
+        });
+        cells
+            .into_iter()
+            .map(|(name, gen)| {
+                let mut result = done.result.clone();
+                let parsed = answered
+                    .as_ref()
+                    .zip(answers.as_ref())
+                    .map(|(run, answers)| {
+                        if let Some(text) = answers.get(&name) {
+                            let share = live.iter().position(|n| *n == name).unwrap_or(0);
+                            return Ok(agent::Parsed {
+                                text: text.clone(),
+                                usage: run
+                                    .usage
+                                    .as_ref()
+                                    .map(|u| u.share(share, live.len().max(1))),
+                                session_id: run.session_id.clone(),
+                            });
+                        }
+                        if let Ok(out) = &mut result {
+                            if !out.stderr.is_empty() {
+                                out.stderr.push('\n');
+                            }
+                            out.stderr.push_str("the row's run printed: ");
+                            out.stderr.push_str(&run.text);
+                        }
+                        Err(agent::AgentError {
+                            message: if answers.is_empty() {
+                                "its answers didn't come back in the form asked for; run it again"
+                            } else {
+                                "it answered other cells in the row but not this one; run it again"
+                            }
+                            .into(),
+                            rate_limited: false,
+                            resets_at: None,
+                        })
+                    });
+                RunDone {
+                    name,
+                    gen,
+                    with: Vec::new(),
+                    parsed,
+                    agent: true,
+                    result,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn apply_result(&mut self, done: RunDone) -> Result<()> {
@@ -278,7 +373,7 @@ impl Engine {
                 let mut misfit = None;
                 if cell.kind == CellKind::AgentCall {
                     // Builtin templates print a machine-readable result with the answer and cost.
-                    match agent::parse_output(&stdout) {
+                    match done.parsed.unwrap_or_else(|| agent::parse_output(&stdout)) {
                         Ok(parsed) => {
                             stdout = parsed.text;
                             cell.usage = parsed.usage;
@@ -588,6 +683,10 @@ impl Engine {
             }
         }
         self.in_bulk = false;
+        // Rows that share a run waited until all their cells were queued.
+        if let Err(e) = self.start_queued() {
+            self.log(format!("starting the queue: {e}"));
+        }
         out
     }
 
@@ -664,6 +763,12 @@ impl Engine {
 
     /// Resolve and launch a `$`/`!`/`@` cell's command as a background task.
     pub(super) fn spawn_run(&mut self, name: &str) -> Result<()> {
+        self.spawn_with(name, &[])
+    }
+
+    /// `spawn_run`, with `mates` (queued cells of its row) answered by the
+    /// same run. They are ready to start, and so is `name`.
+    fn spawn_with(&mut self, name: &str, mates: &[String]) -> Result<()> {
         // Every run starts here, so this is what keeps a held board still.
         if self.held {
             let cell = self.cells.get_mut(name).expect("looked up by the caller");
@@ -681,11 +786,13 @@ impl Engine {
         {
             // The window runs it, since this process may exit first; the result
             // reaches this engine through the store.
-            self.store.mark_handoff(name, self.depth + 1)?;
-            let cell = self.cells.get_mut(name).expect("looked up by the caller");
-            cell.state = CellState::Queued;
-            self.store.set_state(cell)?;
-            self.touched.insert(name.to_string());
+            for name in std::iter::once(name).chain(mates.iter().map(String::as_str)) {
+                self.store.mark_handoff(name, self.depth + 1)?;
+                let cell = self.cells.get_mut(name).expect("looked up by the caller");
+                cell.state = CellState::Queued;
+                self.store.set_state(cell)?;
+                self.touched.insert(name.to_string());
+            }
             return Ok(());
         }
         // The prompt, when the agent takes it over stdin (`stream::run`).
@@ -702,15 +809,24 @@ impl Engine {
                     .get(name)
                     .copied()
                     .unwrap_or(self.depth + 1);
-                self.store.ensure_mcp_config_for_cell(name, depth)?;
-                let cmd = self
-                    .agent_command(name, &source)
-                    .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+                let names: Vec<String> = std::iter::once(name.to_string())
+                    .chain(mates.iter().cloned())
+                    .collect();
+                self.store.ensure_mcp_config_for_cell(&names, depth)?;
                 let call =
                     agent::parse(def_body(&source)).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+                let task = if mates.is_empty() {
+                    self.agent_task(name, &call, false)
+                } else {
+                    self.row_task(&names)
+                        .map_err(|e| anyhow::anyhow!("{name}: {e}"))?
+                };
+                let cmd = self
+                    .run_command(&names, &call, &task)
+                    .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
                 protocol = agent::protocol(&call.agent, self.setup());
                 if protocol != agent::Protocol::Plain {
-                    stream_task = Some(self.agent_task(name, &call, false));
+                    stream_task = Some(task);
                 }
                 (cmd, self.launch_dir.clone())
             }
@@ -731,9 +847,11 @@ impl Engine {
             && (self.agents_working() >= self.config.max_agents.max(1)
                 || self.agents_paused()
                 || self.reads_a_run(name)
+                || (self.in_bulk && self.row_key(name).is_some())
                 || (self.over_budget() && !self.budget_exempt.remove(name)))
         {
-            // No slot, or an input still to come: queue it. The command is resolved
+            // No slot, an input still to come, or the rest of its row still
+            // being queued: queue it. The command is resolved
             // again at start, so inputs edited meanwhile apply.
             self.store.mark_running(name)?;
             let cell = self.cells.get_mut(name).expect("looked up above");
@@ -746,22 +864,11 @@ impl Engine {
             return Ok(());
         }
         // Starting now: the MCP config above already carries its depth.
-        self.adopted_depth.remove(name);
-
-        let gen = {
-            let g = self.run_gen.entry(name.to_string()).or_insert(0);
-            *g += 1;
-            *g
-        };
-        self.store.mark_running(name)?;
-        let cell = self.cells.get_mut(name).expect("looked up above");
-        cell.state = CellState::Computing;
-        // A citation backs one answer; the new run brings its own or none.
-        if let Some(cite) = cell.cite.take() {
-            self.run_cites.insert(name.to_string(), cite);
+        let gen = self.mark_started(name)?;
+        let mut with = Vec::new();
+        for mate in mates {
+            with.push((mate.clone(), self.mark_started(mate)?));
         }
-        self.store.set_state(cell)?;
-        self.touched.insert(name.to_string());
 
         let tx = self.runs_tx.clone();
         let name = name.to_string();
@@ -783,7 +890,29 @@ impl Engine {
             self.agents_running += 1;
         }
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        self.stoppers.insert(name.clone(), stop_tx);
+        if with.is_empty() {
+            self.stoppers.insert(name.clone(), stop_tx);
+        } else {
+            // Stopping one cell of a shared run leaves it going for the rest;
+            // stopping them all stops it.
+            let mut all = vec![(name.clone(), gen)];
+            all.extend(with.iter().cloned());
+            let mut stops = Vec::new();
+            for (cell, _) in &all {
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                self.stoppers.insert(cell.clone(), tx);
+                stops.push(rx);
+            }
+            self.shared_runs.insert((name.clone(), gen), all);
+            tokio::spawn(async move {
+                for stop in stops {
+                    if stop.await.is_err() {
+                        return; // the run ended with this cell still in it
+                    }
+                }
+                let _ = stop_tx.send(());
+            });
+        }
         let groups = self.groups.clone();
         let events = self.stream_tx.clone();
         tokio::spawn(async move {
@@ -824,11 +953,52 @@ impl Engine {
             let _ = tx.send(RunDone {
                 name,
                 gen,
+                with,
+                parsed: None,
                 agent: is_agent,
                 result,
             });
         });
         Ok(())
+    }
+
+    /// Mark `name` running and return its run's generation.
+    fn mark_started(&mut self, name: &str) -> Result<u64> {
+        self.adopted_depth.remove(name);
+        let gen = {
+            let g = self.run_gen.entry(name.to_string()).or_insert(0);
+            *g += 1;
+            *g
+        };
+        self.store.mark_running(name)?;
+        let cell = self.cells.get_mut(name).expect("looked up by the caller");
+        cell.state = CellState::Computing;
+        // A citation backs one answer; the new run brings its own or none.
+        if let Some(cite) = cell.cite.take() {
+            self.run_cites.insert(name.to_string(), cite);
+        }
+        self.store.set_state(cell)?;
+        self.touched.insert(name.to_string());
+        Ok(gen)
+    }
+
+    /// The queued cells the run of `name` can answer too: `per='row'` cells of
+    /// its row on the same agent and model, with nothing left to wait for.
+    fn row_mates(&self, name: &str) -> Vec<String> {
+        let Some(key) = self.row_key(name) else {
+            return Vec::new();
+        };
+        self.agent_queue
+            .iter()
+            .filter(|n| *n != name)
+            .filter(|n| {
+                self.cells
+                    .get(*n)
+                    .is_some_and(|c| c.state == CellState::Queued)
+            })
+            .filter(|n| self.row_key(n).as_ref() == Some(&key) && !self.reads_a_run(n))
+            .cloned()
+            .collect()
     }
 
     /// Give freed agent slots to the queue, in order, dropping cells no longer
@@ -866,11 +1036,15 @@ impl Engine {
                 held.push(name);
                 continue;
             }
-            if let Err(e) = self.spawn_run(&name) {
-                let cell = self.cells.get_mut(&name).expect("checked above");
-                cell.state = CellState::Error(e.to_string());
-                self.store.set_state(cell)?;
-                self.touched.insert(name.clone());
+            let mates = self.row_mates(&name);
+            self.agent_queue.retain(|n| !mates.contains(n));
+            if let Err(e) = self.spawn_with(&name, &mates) {
+                for name in std::iter::once(&name).chain(&mates) {
+                    let cell = self.cells.get_mut(name).expect("checked above");
+                    cell.state = CellState::Error(e.to_string());
+                    self.store.set_state(cell)?;
+                    self.touched.insert(name.clone());
+                }
             }
         }
         for name in held.into_iter().rev() {

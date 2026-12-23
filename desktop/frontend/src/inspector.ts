@@ -577,7 +577,7 @@ function consoleKey(cell: Cell): string {
 /** An agent call's parts: `@agent('prompt', {context}…, model='m')`. The
  * prompt ends at its quote followed by `,` or `)`, so context and a model
  * after it aren't read as part of it. */
-export function parseCall(source: string): { agent: string; prompt: string; model?: string } | undefined {
+export function parseCall(source: string): { agent: string; prompt: string; model?: string; perRow: boolean } | undefined {
   const head = /^\s*@([\w-]+)\(\s*(['"])/.exec(source);
   if (!head) return undefined;
   const q = head[2];
@@ -588,7 +588,8 @@ export function parseCall(source: string): { agent: string; prompt: string; mode
   if (!close) return undefined;
   const rest = source.slice(close.index + 1);
   const model = /\bmodel\s*=\s*(['"])(.*?)\1/.exec(rest)?.[2];
-  return { agent: head[1], prompt: source.slice(start, close.index), model };
+  const perRow = /\bper\s*=\s*(['"])row\1/.test(rest);
+  return { agent: head[1], prompt: source.slice(start, close.index), model, perRow };
 }
 
 /** An agent cell's prompt as the agent reads it: each short single-line input
@@ -654,6 +655,7 @@ function renderConsole(body: HTMLElement, cell: Cell) {
       cell.duration_ms !== null && working === null ? `took ${cell.duration_ms < 1000 ? `${cell.duration_ms} ms` : elapsedLabel(cell.duration_ms)}` : "",
       u ? `${tokensLabel(u.input_tokens + u.output_tokens)} tokens` : "",
       u && typeof u.cost_usd === "number" ? `${costLabel(u.cost_usd)} at API prices` : "",
+      u?.cells ? `one run answered ${u.cells} cells in this row; this is its share` : "",
       u?.turns ? `${u.turns} turn${u.turns === 1 ? "" : "s"}` : "",
       u?.model ?? "",
       info && info.cwd !== board.dir ? `runs in ${info.cwd}` : "",
@@ -714,6 +716,15 @@ function renderStaleInputs(body: HTMLElement, cell: Cell) {
 // Live-session view: an xterm on the cell's persistent PTY, one tab per open
 // session. Closing detaches the view; the agent keeps running.
 export async function openAgentSession(cell: Cell, fresh = false) {
+  // Cells one run answered share its conversation: show the terminal it's
+  // already open in, rather than a second one writing to the same record.
+  if (!fresh && !cell.session && cell.session_id) {
+    const open = [...board.all.values()].find((c) => c.session && c.session !== "ended" && c.session_id === cell.session_id);
+    if (open) {
+      handlers.select(open.name);
+      cell = open;
+    }
+  }
   makeRoom();
   const body = $("inspector-body");
   // Terminals go by the cell's full name (`Notes!B2`), the grid by its own.

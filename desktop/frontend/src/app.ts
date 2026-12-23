@@ -379,15 +379,17 @@ async function runNames(names: string[], opts: { confirmed?: boolean; again?: bo
       return c?.kind === "agent_call" && (again || stateKind(c.state) !== "ok");
     });
     const avg = averageCost();
-    const estimate = avg === null ? null : avg * agents.length;
+    const runs = countRuns(agents);
+    const estimate = avg === null ? null : avg * runs;
     if (agents.length > CONFIRM_RUNS || (estimate !== null && estimate > CONFIRM_USD)) {
       const cost =
         estimate === null
           ? "Nothing on this board has a price yet, so there's no estimate."
           : `That's about ${costLabel(estimate)} at this board's average of ${costLabel(avg!)} a run.`;
+      const shared = runs < agents.length ? `Cells in a row share an agent, so that's ${runs} run${runs === 1 ? "" : "s"}. ` : "";
       const ok = await chrome.confirm(
         `Run ${agents.length} agent cells?`,
-        `${cost} They queue under the board's agent limit, and Stop All Runs (⇧⌘.) ends them.`,
+        `${shared}${cost} They queue under the board's agent limit, and Stop All Runs (⇧⌘.) ends them.`,
         `Run ${agents.length}`,
       );
       if (!ok) {
@@ -424,20 +426,36 @@ async function runNames(names: string[], opts: { confirmed?: boolean; again?: bo
   );
 }
 
-/** Estimated cost of running `names`: agent cells times the average cost per run.
+/** How many agent runs `names` take together: one a cell, or one for a row's
+ * `per='row'` cells on the same agent and model. */
+function countRuns(names: string[]): number {
+  const runs = new Set<string>();
+  for (const n of names) {
+    const c = board.get(n);
+    if (c?.kind !== "agent_call") continue;
+    const call = inspector.parseCall(c.source ?? "");
+    const row = /\d+$/.exec(n)?.[0];
+    runs.add(call?.perRow && row ? `${row} ${call.agent} ${call.model ?? ""}` : n);
+  }
+  return runs.size;
+}
+
+/** Estimated cost of running `names`: the runs they take times the average cost per run.
  * Null until something has been priced. */
 function estimateCost(names: string[]): number | null {
   const avg = averageCost();
   if (avg === null) return null;
-  const agents = names.filter((n) => board.get(n)?.kind === "agent_call").length;
-  return agents ? avg * agents : null;
+  const runs = countRuns(names);
+  return runs ? avg * runs : null;
 }
 
 /** Average reported cost per agent run; null until three runs are priced. */
 function averageCost(): number | null {
   const priced = board.everywhere().filter((c) => c.kind === "agent_call" && c.usage?.cost_usd != null);
   if (priced.length < 3) return null;
-  return priced.reduce((s, c) => s + (c.usage?.cost_usd ?? 0), 0) / priced.length;
+  // A cell of a shared run carries its share of it, and counts as that much of a run.
+  const runs = priced.reduce((s, c) => s + 1 / (c.usage?.cells || 1), 0);
+  return priced.reduce((s, c) => s + (c.usage?.cost_usd ?? 0), 0) / runs;
 }
 
 function stopSelected() {

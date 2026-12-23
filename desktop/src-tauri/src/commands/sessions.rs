@@ -46,6 +46,22 @@ pub(crate) fn start_session(
         return Ok(None);
     }
     let tmux = session::available().then(|| session::name(board.engine.dir(), name));
+    // Cells one run answered share its conversation; two terminals on it would
+    // write over each other's record.
+    if let Some(open) = board
+        .engine
+        .conversation_mates(name)
+        .into_iter()
+        .filter(|_| !fresh)
+        .find(|n| {
+            ptys.has_live(n)
+                || (session::available() && session::alive(&session::name(board.engine.dir(), n)))
+        })
+    {
+        return Err(format!(
+            "{open} has this conversation open already; open {open}'s session"
+        ));
+    }
     // Reuse the cell's conversation id while its tmux session lives; else
     // record a fresh one so any terminal can resume the conversation.
     let alive = tmux.as_deref().is_some_and(session::alive);
@@ -104,7 +120,7 @@ pub(crate) fn start_session(
             .engine
             .note_activity(&format!("{name}: {NOT_ON_THIS_COMPUTER}"));
     }
-    board::emit_changes(app, board);
+    board::emit_session(app, board, name);
     Ok(elsewhere.then(|| NOT_ON_THIS_COMPUTER.to_string()))
 }
 
@@ -212,7 +228,7 @@ pub(crate) async fn session_end(
         .engine
         .set(&recalc::model::status_name(&name), "ended", Actor::System)
         .map_err(|e| e.to_string())?;
-    board::emit_changes(&app, &mut board);
+    board::emit_session(&app, &mut board, &name);
     Ok(())
 }
 

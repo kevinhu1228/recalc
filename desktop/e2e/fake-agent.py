@@ -37,11 +37,16 @@ multi-part values use `|`.
   shell=COMMAND        run COMMAND with sh as the agent (into the report)
   ;;                   ends the directive; the rest of the line is ordinary prompt
 
+A run shared by a row (`per='row'`) has a directive per task: every `answer`
+and `cite` counts for its own cell, and `skip=1` leaves that cell out. The
+rest is taken from the first.
+
 Without `-p` (an interactive session) it shows an idle Claude Code screen and
 echoes stdin.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -122,6 +127,14 @@ opts = {}
 for k, v in script:
     opts.setdefault(k, []).append(v)
 one = lambda k, d=None: opts.get(k, [d])[-1]
+
+# A row's run: each task's own directive, by cell.
+row = {}
+for part in re.split(r"(?m)^(?=Task \d+, for cell )", prompt):
+    head = re.match(r"Task \d+, for cell (.+):\n", part)
+    if head:
+        line = next((l for l in part.splitlines() if l.strip().startswith("fake:")), "fake:")
+        row[head[1]] = [tuple(x.strip() for x in p.split("=", 1)) for p in line.strip()[5:].split(";;")[0].split(";") if "=" in p]
 
 
 def emit(ev):
@@ -220,7 +233,7 @@ if one("perm"):
     if behavior == "deny":
         answer = "denied"
 
-needs_mcp = any(k in opts for k in ("get", "getrange", "set", "guard", "cite", "mark", "ask", "await", "report", "askagent", "session", "show", "runrange", "settype", "append", "hist"))
+needs_mcp = any(k == "cite" for p in row.values() for k, _ in p) or any(k in opts for k in ("get", "getrange", "set", "guard", "cite", "mark", "ask", "await", "report", "askagent", "session", "show", "runrange", "settype", "append", "hist"))
 if needs_mcp:
     mcp_start()
 
@@ -258,9 +271,13 @@ for s in opts.get("guard", []):
     cell, _, content = s.partition("|")
     tool("set_cell", {"name": cell, "content": content, "if_unchanged": True})
 
-for c in opts.get("cite", []):
-    file, _, quote = c.partition("|")
-    tool("cite_cell", {"name": own_cell or "A1", "file": file, "quote": quote})
+for cell, pairs in (row or {own_cell or "A1": script}).items():
+    for k, c in pairs:
+        if k == "cite":
+            file, _, quote = c.partition("|")
+            tool("cite_cell", {"name": cell, "file": file, "quote": quote})
+if row:
+    answer = json.dumps({c: dict(p).get("answer", "ok") for c, p in row.items() if "skip" not in dict(p)})
 
 if one("mark"):
     tool("mark_cell", {"name": own_cell or "A1", "kind": "flagged", "note": one("mark")})

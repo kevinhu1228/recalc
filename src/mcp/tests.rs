@@ -303,7 +303,7 @@ async fn a_cell_agent_cant_reach_the_shell() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::new(dir.path(), Some("B2".into()))
         .unwrap()
-        .for_cell_agent();
+        .for_cell_agent(Vec::new());
     init(&mut s, 0, "claude-code");
     s.engine.set("check", "$ echo ok", Actor::Cli).unwrap();
     for (tool, args) in [
@@ -1254,7 +1254,7 @@ async fn a_cell_agent_cant_rewrite_its_inputs_or_another_agents_answer() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::new(dir.path(), Some("B3".into()))
         .unwrap()
-        .for_cell_agent();
+        .for_cell_agent(Vec::new());
     for (n, v) in [
         ("instructions", "Answer from the document only."),
         ("A3", "documents/poison.md"),
@@ -1348,7 +1348,7 @@ async fn a_cell_agent_cant_write_a_command_through_named_cells() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::new(dir.path(), Some("B2".into()))
         .unwrap()
-        .for_cell_agent();
+        .for_cell_agent(Vec::new());
     init(&mut s, 0, "claude-code");
     let outs = call(
         &mut s,
@@ -2000,7 +2000,7 @@ async fn the_driver_can_fill_insert_sort_format_and_stop() {
     let dir = tempfile::tempdir().unwrap();
     let mut cell = Server::new(dir.path(), Some("B2".into()))
         .unwrap()
-        .for_cell_agent();
+        .for_cell_agent(Vec::new());
     init(&mut cell, 0, "claude-code");
     for (tool, args) in [
         ("fill_range", json!({"from": "B2", "to": "B3"})),
@@ -2133,7 +2133,7 @@ async fn the_driver_answers_a_cell_and_a_cell_agent_cant_answer_another() {
     );
     let mut worker = Server::new(dir.path(), Some("C2".into()))
         .unwrap()
-        .for_cell_agent();
+        .for_cell_agent(Vec::new());
     init(&mut worker, 0, "claude-code");
     let outs = call(
         &mut worker,
@@ -2443,4 +2443,36 @@ async fn hand_typed_columns_and_blocks_further_down_get_no_header_note() {
         json!({"from": "B2", "to": "B4"}),
     );
     assert!(payload(&outs[0]).get("note").is_none());
+}
+
+#[tokio::test]
+async fn a_rows_agent_cites_for_the_cells_it_answers_and_no_others() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "Ohio law applies.").unwrap();
+    let mut s = Server::new(dir.path(), Some("B2".into()))
+        .unwrap()
+        .for_cell_agent(vec!["C2".into()]);
+    for n in ["B2", "C2", "D2"] {
+        s.engine
+            .set(n, "@claude('q', per='row')", Actor::Human)
+            .unwrap();
+    }
+    init(&mut s, 0, "claude-code");
+    let cite = |n: &str| json!({"name": n, "file": "a.txt", "quote": "Ohio law applies."});
+    call(&mut s, 0, 2, "cite_cell", cite("C2"));
+    let got = s.engine.cell("C2").unwrap().cite.clone().unwrap();
+    assert_eq!(got.found, Some(true));
+    assert_eq!(got.by, Actor::Agent("C2".into()), "cited as C2's agent");
+    let outs = call(&mut s, 0, 3, "cite_cell", cite("D2"));
+    assert!(payload_text(&outs[0]).contains("another agent's answer"));
+    assert!(s.engine.cell("D2").unwrap().cite.is_none());
+    // Answers go in what it prints: writing the other cell is still held.
+    call(
+        &mut s,
+        0,
+        4,
+        "set_cell",
+        json!({"name": "C2", "content": "Ohio"}),
+    );
+    assert_eq!(s.engine.cell("C2").unwrap().value, "");
 }

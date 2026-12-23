@@ -800,6 +800,63 @@ await check("the answer type picker offers JSON with the keys its answers must h
   }
 });
 
+// ---- a row's questions share one agent ----
+await check("questions run together on a row share one agent: cites, types, a gap, a stop, and one terminal", async () => {
+  const dir = fakeBoard("max_agents = 2");
+  mkdirSync(join(dir, "docs"));
+  for (const f of ["a", "b"]) writeFileSync(join(dir, `docs/${f}.txt`), "Ohio law applies. Notice is 60 days.");
+  const app = await open(dir, claudeHome());
+  try {
+    await dismissWelcome(app.page);
+    for (const [n, v] of [["A1", "Document"], ["A2", "docs/a.txt"], ["A3", "docs/b.txt"]]) await app.call("set_cell", { name: n, content: v });
+    for (const row of [2, 3]) {
+      for (const [col, script] of [["B", "answer=Ohio; cite=docs/a.txt|Ohio law applies."], ["C", "answer=60; cite=docs/a.txt|Notice is 60 days."], ["D", "answer=Yes; skip=1"]]) {
+        await app.call("set_cell", { name: `${col}${row}`, content: `@claude('fake: ${script} ;; {$A${row}}', per='row')` });
+      }
+    }
+    await app.call("set_answer_type", { names: ["C2", "C3"], kind: "number", options: [], strict: true });
+    await app.call("add_question_column", { column: { name: "x", question: "Who signs?", kind: "text", options: [] }, agent: "claude" });
+    assert.match((await cellOf(app, "E2")).source, /, per='row'\)$/, "a new question column shares its row's agent");
+    const block = ["B2", "C2", "D2", "B3", "C3", "D3"];
+    await app.call("run_selection", { names: block, all: false });
+    await settled(app, block);
+    const at = {};
+    for (const n of block) at[n] = await cellOf(app, n);
+    assert.equal(at.B2.value, "Ohio");
+    assert.equal(at.C2.value, "60");
+    assert.equal(at.B2.cite?.quote, "Ohio law applies.");
+    assert.equal(at.C2.cite?.quote, "Notice is 60 days.", "each answer has its own passage");
+    assert.match(st(at.D2), /not this one/, "the answer that didn't come back says so");
+    assert.equal(at.B2.session_id, at.C2.session_id, "one conversation for the row");
+    assert.notEqual(at.B2.session_id, at.B3.session_id, "and another for the next");
+    assert.equal(at.B2.usage.cells, 3);
+    const spent = block.reduce((t, n) => t + (at[n].usage?.cost_usd ?? 0), 0);
+    assert.ok(spent <= 0.0201, `two runs' cost, not six: ${spent}`);
+
+    // Running the block again asks only for what's missing.
+    const again = await app.call("run_selection", { names: block, all: false });
+    assert.deepEqual(again.ran.sort(), ["D2", "D3"]);
+    await settled(app, block);
+    assert.equal((await cellOf(app, "D2")).value, "Yes", "alone, it's an ordinary run");
+    assert.equal((await cellOf(app, "B2")).value, "Ohio");
+
+    // The Inspector says the run was shared, and C2 opens the terminal B2 has open.
+    await cell(app.page, "C2").click();
+    await app.page.waitForFunction(() => /one run answered 3 cells/.test(document.querySelector("#inspector-body")?.textContent ?? ""), null, { timeout: 5000 });
+    await app.call("session_open", { name: "B2", cols: 80, rows: 24 });
+    await until(async () => (await cellOf(app, "B2")).session, { what: "B2's session" });
+    const second = await app.call("session_open", { name: "C2", cols: 80, rows: 24 }).then(() => "opened", (e) => String(e.message ?? e));
+    assert.match(second, /B2 has this conversation open/);
+    await app.page.getByRole("button", { name: "Resume session" }).click();
+    // B2 is selected and its terminal shown.
+    await app.page.waitForFunction(() => /^B2 · session/.test(document.querySelector("#inspector-title")?.textContent ?? ""), null, { timeout: 5000 });
+    await app.call("session_end", { name: "B2" });
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
 // ---- a sheet's layout doesn't carry the others' ----
 await check("a sheet's saved layout holds only its own settings, and a nested one is cleaned on load", async () => {
   const dir = fakeBoard();

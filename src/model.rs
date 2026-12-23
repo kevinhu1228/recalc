@@ -487,6 +487,27 @@ pub struct Usage {
     /// `modelUsage`), else the one the call asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How many cells the run answered (`per='row'`), when more than one. The
+    /// tokens and cost here are this cell's share of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<u32>,
+}
+
+impl Usage {
+    /// The `i`th of `n` cells' share of a run they were answered in together.
+    /// The shares add up to the run.
+    pub fn share(&self, i: usize, n: usize) -> Usage {
+        let n64 = n as u64;
+        let part = |total: u64| total / n64 + u64::from((i as u64) < total % n64);
+        Usage {
+            input_tokens: part(self.input_tokens),
+            output_tokens: part(self.output_tokens),
+            cost_usd: self.cost_usd.map(|c| c / n as f64),
+            turns: self.turns,
+            model: self.model.clone(),
+            cells: (n > 1).then_some(n as u32),
+        }
+    }
 }
 
 /// The form an answer must take, checked when an agent writes the cell.

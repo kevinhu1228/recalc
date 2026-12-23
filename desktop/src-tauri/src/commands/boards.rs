@@ -800,6 +800,8 @@ pub(crate) async fn add_question_column(
         .as_deref()
         .map(|m| format!(", model='{m}'"))
         .unwrap_or_default();
+    // Questions run together on a row are answered by one agent.
+    let settings = format!("{with_model}, per='row'");
     // On the sheet the window shows; its prompts' unqualified refs mean it.
     let sheet = board
         .engine
@@ -866,11 +868,11 @@ pub(crate) async fn add_question_column(
         // the row's subject, answered in the column's form.
         let prompt = if documents {
             format!(
-                "@{agent}(\"{{instructions}} Question: {{{letters}$1}} {sentence} Document: {{${about_letters}{row}}}\"{with_model})"
+                "@{agent}(\"{{instructions}} Question: {{{letters}$1}} {sentence} Document: {{${about_letters}{row}}}\"{settings})"
             )
         } else {
             format!(
-                "@{agent}(\"Question: {{{letters}$1}} {sentence} Answer from what you know, in exactly that form, with no preamble; if you don't know, answer Not found. About: {{${about_letters}{row}}}\"{with_model})"
+                "@{agent}(\"Question: {{{letters}$1}} {sentence} Answer from what you know, in exactly that form, with no preamble; if you don't know, answer Not found. About: {{${about_letters}{row}}}\"{settings})"
             )
         };
         entries.push((name.clone(), prompt));

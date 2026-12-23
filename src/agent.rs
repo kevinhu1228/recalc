@@ -19,6 +19,8 @@ pub struct Call {
     /// `model='haiku'`: the model to run, an alias from `[models]` or an id
     /// the agent takes. None runs the agent's default.
     pub model: Option<String>,
+    /// `per='row'`: cells of one row queued together are answered by one run.
+    pub per_row: bool,
 }
 
 /// Headless templates; `[agents]` in config.toml adds to and overrides them.
@@ -137,6 +139,9 @@ fn context_args(mut rest: &str) -> Result<Vec<String>, String> {
         if rest.starts_with("model") {
             return Err("model= goes last, after the prompt and any {refs}".into());
         }
+        if rest.starts_with("per") {
+            return Err("per= goes last, after the prompt and any {refs}".into());
+        }
         let arg = rest
             .strip_prefix('{')
             .and_then(|r| r.split_once('}'))
@@ -156,25 +161,43 @@ fn context_args(mut rest: &str) -> Result<Vec<String>, String> {
     Ok(context)
 }
 
-/// A trailing `, model='…'`, taken off the call's arguments before the
-/// prompt's end is found, so its quotes can't be mistaken for the prompt's.
-fn trailing_model(inner: &str) -> Result<(&str, Option<String>), String> {
-    let re = regex::Regex::new(r#",\s*model\s*=\s*(?:'([^']*)'|"([^"]*)")\s*$"#).expect("valid");
-    let Some(m) = re.captures(inner) else {
-        return Ok((inner, None));
-    };
-    let id = m.get(1).or(m.get(2)).map_or("", |g| g.as_str());
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/-[]".contains(c))
-    {
-        return Err(format!("{id:?} isn't a model name"));
+/// The settings that end a call: `, model='…'` and `, per='row'`, in any order.
+#[derive(Default)]
+struct Settings {
+    model: Option<String>,
+    per_row: bool,
+}
+
+/// Trailing settings, taken off the call's arguments before the prompt's end
+/// is found, so their quotes can't be mistaken for the prompt's.
+fn trailing_settings(mut inner: &str) -> Result<(&str, Settings), String> {
+    let re =
+        regex::Regex::new(r#",\s*(model|per)\s*=\s*(?:'([^']*)'|"([^"]*)")\s*$"#).expect("valid");
+    let mut out = Settings::default();
+    while let Some(m) = re.captures(inner) {
+        let value = m.get(2).or(m.get(3)).map_or("", |g| g.as_str());
+        if &m[1] == "model" {
+            if value.is_empty()
+                || !value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._:/-[]".contains(c))
+            {
+                return Err(format!("{value:?} isn't a model name"));
+            }
+            if out.model.replace(value.to_string()).is_some() {
+                return Err("model= is given twice".into());
+            }
+        } else {
+            if value != "row" {
+                return Err(format!("per= takes 'row', not {value:?}"));
+            }
+            if std::mem::replace(&mut out.per_row, true) {
+                return Err("per= is given twice".into());
+            }
+        }
+        inner = &inner[..m.get(0).expect("whole match").start()];
     }
-    Ok((
-        &inner[..m.get(0).expect("whole match").start()],
-        Some(id.to_string()),
-    ))
+    Ok((inner, out))
 }
 
 /// Parse the text after the `@` prefix: `name('prompt'[, {ref}...])`.
@@ -188,7 +211,7 @@ pub fn parse(body: &str) -> Result<Call, String> {
         .strip_suffix(')')
         .ok_or("expected closing )")?
         .trim();
-    let (inner, model) = trailing_model(inner)?;
+    let (inner, settings) = trailing_settings(inner)?;
     let inner = inner.trim_end();
 
     let quote = match inner.chars().next() {
@@ -219,12 +242,13 @@ pub fn parse(body: &str) -> Result<Call, String> {
         })?;
     let prompt = inner[1..1 + end].to_string();
     let context = context_args(inner[2 + end..].trim_start())?;
-    // A model= placed before the {refs} would have read as part of the prompt.
-    if regex::Regex::new(r#"['"]\s*,\s*model\s*=\s*['"]"#)
-        .expect("valid")
-        .is_match(&prompt)
-    {
-        return Err("model= goes last, after the prompt and any {refs}".into());
+    // A setting placed before the {refs} would have read as part of the prompt.
+    let misplaced = regex::Regex::new(r#"['"]\s*,\s*(model|per)\s*=\s*['"]"#).expect("valid");
+    if let Some(m) = misplaced.captures(&prompt) {
+        return Err(format!(
+            "{}= goes last, after the prompt and any {{refs}}",
+            &m[1]
+        ));
     }
 
     // Repo refs must stay inside the board, as in command cells.
@@ -236,7 +260,8 @@ pub fn parse(body: &str) -> Result<Call, String> {
         agent: agent.to_string(),
         prompt,
         context,
-        model,
+        model: settings.model,
+        per_row: settings.per_row,
     })
 }
 
@@ -287,6 +312,75 @@ pub fn task_text(call: &Call, lookup: &dyn Fn(&str, Form) -> String) -> String {
     out
 }
 
+fn how_to_read(agent: &str) -> &'static str {
+    match agent {
+        "claude" => "Read files with the Read and Grep tools; a shell command needs a person's permission and waits for it. ",
+        "codex" => "Read files with your shell (cat, sed, rg); reading needs no one's permission. ",
+        "pi" => "Read files with the read, grep, find and ls tools; reading needs no one's permission. ",
+        _ => "",
+    }
+}
+
+/// `footer` for a run that answers several cells of a row (`per='row'`): it
+/// prints one JSON object, which `split_answers` takes apart.
+pub fn row_footer(names: &[String], agent: &str, tools: bool) -> String {
+    let example = format!(
+        "{{{}}}.",
+        names
+            .iter()
+            .map(|n| format!("{}: \"…\"", Value::from(n.as_str())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let text = FOOTER_ROW.trim_end();
+    // An agent run without recalc's tools would only search for them.
+    let text = match text.split_once("{read}") {
+        Some((head, _)) if !tools => format!("{}{{read}})", head),
+        _ => text.to_string(),
+    };
+    format!(
+        "\n\n{}",
+        text.replace("{read}", how_to_read(agent))
+            .replace("{cells}", &names.join(", "))
+            .replace("{example}", &example)
+            .replace(" )", ")")
+    )
+}
+
+/// The answers a row's run printed, by cell. The last JSON object that names
+/// any of `names` counts, so prose or a code fence around it is harmless. A
+/// value that isn't a string is kept as JSON writes it.
+pub fn split_answers(text: &str, names: &[String]) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let mut at = 0;
+    while let Some(i) = text[at..].find('{') {
+        let start = at + i;
+        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(Value::Object(obj))) => {
+                let answers: HashMap<String, String> = names
+                    .iter()
+                    .filter_map(|n| {
+                        let v = obj.get(n)?;
+                        let v = match v {
+                            Value::String(s) => s.trim().to_string(),
+                            Value::Null => return None,
+                            other => other.to_string(),
+                        };
+                        Some((n.clone(), v))
+                    })
+                    .collect();
+                if !answers.is_empty() {
+                    found = answers;
+                }
+                at = start + values.byte_offset();
+            }
+            _ => at = start + 1,
+        }
+    }
+    found
+}
+
 /// The text appended to every agent cell's task: its own name (needed to
 /// cite or check itself), how its answer reaches the cell, and how this agent
 /// reads files. A headless run's printed answer becomes the value; a live
@@ -294,12 +388,7 @@ pub fn task_text(call: &Call, lookup: &dyn Fn(&str, Form) -> String) -> String {
 /// Codex has no Read tool, so it is told to use its shell. Table-specific
 /// conventions belong in the board's `instructions` cell, not here.
 pub fn footer(name: &str, agent: &str, live: bool, tools: bool) -> String {
-    let read = match agent {
-        "claude" => "Read files with the Read and Grep tools; a shell command needs a person's permission and waits for it. ",
-        "codex" => "Read files with your shell (cat, sed, rg); reading needs no one's permission. ",
-        "pi" => "Read files with the read, grep, find and ls tools; reading needs no one's permission. ",
-        _ => "",
-    };
+    let read = how_to_read(agent);
     let answer = if live {
         "this is a live session, so what you print isn't saved: when you have the answer, write it with the recalc tool set_cell, name=\"{name}\" (that sets its value and keeps this prompt)."
     } else {
@@ -363,6 +452,7 @@ pub fn program_exists(command: &str) -> bool {
 
 /// The footer template; `{answer}`, `{name}` and `{read}` are filled in by `footer`.
 const FOOTER: &str = include_str!("prompts/footer.md");
+const FOOTER_ROW: &str = include_str!("prompts/footer_row.md");
 
 /// The opening of every generated review prompt: a reference to the grid's
 /// shared `instructions` cell.
@@ -533,6 +623,7 @@ pub fn parse_output(stdout: &str) -> Result<Parsed, AgentError> {
             cost_usd: obj["total_cost_usd"].as_f64(),
             turns: obj["num_turns"].as_u64().map(|n| n as u32),
             model: main_model(&obj["modelUsage"]),
+            cells: None,
         });
         if obj["is_error"].as_bool() == Some(true) {
             let mut e = classify(obj["api_error_status"].as_u64(), &result);
@@ -580,6 +671,7 @@ pub fn parse_output(stdout: &str) -> Result<Parsed, AgentError> {
                         cost_usd: None,
                         turns: Some(turns),
                         model: None,
+                        cells: None,
                     });
                 }
                 // pi (`--mode json`): its session header, then each assistant
@@ -610,6 +702,7 @@ pub fn parse_output(stdout: &str) -> Result<Parsed, AgentError> {
                             .or(m["model"].as_str())
                             .map(str::to_string)
                             .or(prev.model),
+                        cells: None,
                     });
                     if m["stopReason"] == "error" {
                         // pi passes an HTTP failure on as `429: <the API's body>`.
@@ -750,13 +843,26 @@ pub fn command(
     setup: Setup<'_>,
     task: &str,
     mcp_config: &str,
-    cell: &str,
+    cells: &[String],
     depth: u32,
 ) -> Result<String, String> {
     let template = with_model(&template(&call.agent, setup, BUILTIN)?, call, setup)?;
     let template = with_dirs(&template, setup);
-    let args = serde_json::json!(["mcp", "--cell", cell, "--depth", depth.to_string()]).to_string();
+    let args = serde_json::json!(mcp_args(cells, depth)).to_string();
     Ok(substitute(&template, mcp_config, &args, task, "", ""))
+}
+
+/// The `recalc mcp` arguments for the headless run computing `cells`: the
+/// first is the one it writes as, the rest it answers in the same run.
+pub fn mcp_args(cells: &[String], depth: u32) -> Vec<String> {
+    let mut args = vec!["mcp".to_string()];
+    for (i, cell) in cells.iter().enumerate() {
+        args.push(if i == 0 { "--cell" } else { "--with" }.to_string());
+        args.push(cell.clone());
+    }
+    args.push("--depth".to_string());
+    args.push(depth.to_string());
+    args
 }
 
 /// The shell command for an interactive session under conversation id
@@ -1250,7 +1356,7 @@ mod tests {
             setup(&none, &none),
             "do it",
             "/b/.recalc/mcp.json",
-            "B2",
+            &["B2".into()],
             1,
         )
         .unwrap();
@@ -1263,11 +1369,19 @@ mod tests {
 
         let mut overrides = HashMap::new();
         overrides.insert("claude".to_string(), "fake {task}".to_string());
-        let cmd = command(&call, setup(&overrides, &none), "do it", "/m", "B2", 1).unwrap();
+        let cmd = command(
+            &call,
+            setup(&overrides, &none),
+            "do it",
+            "/m",
+            &["B2".into()],
+            1,
+        )
+        .unwrap();
         assert_eq!(cmd, "fake 'do it'");
 
         let call = parse("nope('x')").unwrap();
-        let err = command(&call, setup(&none, &none), "x", "/m", "B2", 1).unwrap_err();
+        let err = command(&call, setup(&none, &none), "x", "/m", &["B2".into()], 1).unwrap_err();
         assert!(err.contains("unknown agent") && err.contains("[agents]"));
     }
 
@@ -1293,13 +1407,13 @@ mod tests {
         }
 
         let none = HashMap::new();
-        let cmd = command(&call, setup(&none, &none), "t", "/m", "B2", 1).unwrap();
+        let cmd = command(&call, setup(&none, &none), "t", "/m", &["B2".into()], 1).unwrap();
         assert!(
             cmd.starts_with("claude -p --model 'haiku' --input-format stream-json"),
             "{cmd}"
         );
         let codex = parse("codex('x', model='gpt-5.6-luna')").unwrap();
-        let cmd = command(&codex, setup(&none, &none), "t", "/m", "B2", 1).unwrap();
+        let cmd = command(&codex, setup(&none, &none), "t", "/m", &["B2".into()], 1).unwrap();
         assert!(
             cmd.starts_with("codex exec --model 'gpt-5.6-luna' --skip-git-repo-check"),
             "{cmd}"
@@ -1317,7 +1431,7 @@ mod tests {
             resume: &none,
             dirs: &[],
         };
-        let cmd = command(&call, aliased, "t", "/m", "B2", 1).unwrap();
+        let cmd = command(&call, aliased, "t", "/m", &["B2".into()], 1).unwrap();
         assert!(cmd.contains("--model 'claude-haiku-5-5'"), "{cmd}");
 
         // A custom template takes a model only where it says {model}.
@@ -1329,7 +1443,7 @@ mod tests {
             setup(&agents, &none),
             "t",
             "/m",
-            "B2",
+            &["B2".into()],
             1,
         )
         .unwrap_err();
@@ -1339,7 +1453,7 @@ mod tests {
             setup(&agents, &none),
             "t",
             "/m",
-            "B2",
+            &["B2".into()],
             1,
         )
         .unwrap();
@@ -1349,7 +1463,7 @@ mod tests {
             setup(&agents, &none),
             "t",
             "/m",
-            "B2",
+            &["B2".into()],
             1,
         )
         .unwrap();
@@ -1383,7 +1497,7 @@ mod tests {
         paths.insert("claude".to_string(), "/opt/tools/my claude".to_string());
         paths.insert("codex".to_string(), "/opt/codex".to_string());
         let call = parse("claude('go')").unwrap();
-        let cmd = command(&call, setup(&none, &paths), "go", "/m", "B2", 1).unwrap();
+        let cmd = command(&call, setup(&none, &paths), "go", "/m", &["B2".into()], 1).unwrap();
         assert!(
             cmd.starts_with("'/opt/tools/my claude' -p --input-format stream-json"),
             "{cmd}"
@@ -1396,14 +1510,14 @@ mod tests {
             "'/opt/tools/my claude' --resume 'sid' --mcp-config '/m'"
         );
         let call = parse("codex('go')").unwrap();
-        let cmd = command(&call, setup(&none, &paths), "go", "/m", "B2", 1).unwrap();
+        let cmd = command(&call, setup(&none, &paths), "go", "/m", &["B2".into()], 1).unwrap();
         assert!(cmd.starts_with("'/opt/codex' exec"), "{cmd}");
         // A custom template is the user's exact command; paths leave it alone.
         let mut agents = HashMap::new();
         agents.insert("claude".to_string(), "claude-wrapper {task}".to_string());
         let call = parse("claude('go')").unwrap();
         assert_eq!(
-            command(&call, setup(&agents, &paths), "go", "/m", "B2", 1).unwrap(),
+            command(&call, setup(&agents, &paths), "go", "/m", &["B2".into()], 1).unwrap(),
             "claude-wrapper 'go'"
         );
     }
@@ -1713,7 +1827,15 @@ mod tests {
         let none = HashMap::new();
         let set = setup(&none, &none);
         let call = parse("pi('x', model='sonnet')").unwrap();
-        let cmd = command(&call, set, "t", "/b/.recalc/mcp-cell-B2.json", "B2", 1).unwrap();
+        let cmd = command(
+            &call,
+            set,
+            "t",
+            "/b/.recalc/mcp-cell-B2.json",
+            &["B2".into()],
+            1,
+        )
+        .unwrap();
         assert_eq!(
             cmd,
             "pi --mode json --model 'sonnet' -e '/b/.recalc/pi-recalc.ts' --recalc-mcp '/b/.recalc/mcp-cell-B2.json' --tools read,grep,find,ls,'mcp__recalc__*'"
@@ -1868,7 +1990,15 @@ mod tests {
     fn a_headless_codex_run_takes_its_prompt_on_stdin() {
         let none = HashMap::new();
         let call = parse("codex('go')").unwrap();
-        let cmd = command(&call, setup(&none, &none), "the prompt", "/m", "B2", 1).unwrap();
+        let cmd = command(
+            &call,
+            setup(&none, &none),
+            "the prompt",
+            "/m",
+            &["B2".into()],
+            1,
+        )
+        .unwrap();
         assert!(cmd.ends_with(" -"), "{cmd}");
         assert!(
             !cmd.contains("the prompt"),
@@ -1878,5 +2008,50 @@ mod tests {
             protocol("codex", setup(&none, &none)),
             Protocol::CodexEvents
         );
+    }
+
+    #[test]
+    fn per_row_is_a_trailing_setting_beside_model() {
+        for (source, model) in [
+            ("claude('x', per='row')", None),
+            ("claude('x', {A1}, model='haiku', per='row')", Some("haiku")),
+            ("claude('x', per=\"row\", model='haiku')", Some("haiku")),
+        ] {
+            let call = parse(source).unwrap();
+            assert!(call.per_row, "{source}");
+            assert_eq!(call.model.as_deref(), model);
+            assert_eq!(call.prompt, "x");
+        }
+        assert!(!parse("claude('x', model='haiku')").unwrap().per_row);
+        for bad in [
+            "claude('x', per='column')",
+            "claude('x', per='row', per='row')",
+            "claude('x', per='row', {A1})",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rows_answers_come_apart_by_cell() {
+        let names: Vec<String> = ["B2", "Notes!C2"].map(String::from).to_vec();
+        let got = split_answers(
+            "Section {4} says so.\n```json\n{\"B2\": \"a {brace}\", \"Notes!C2\": 60, \"Z9\": \"x\"}\n```",
+            &names,
+        );
+        assert_eq!(got["B2"], "a {brace}");
+        assert_eq!(got["Notes!C2"], "60");
+        assert_eq!(got.len(), 2);
+        // The last object wins, a null is no answer, and prose is none.
+        let got = split_answers(r#"{"B2":"draft"} {"B2":"final","Notes!C2":null}"#, &names);
+        assert_eq!(got["B2"], "final");
+        assert_eq!(got.len(), 1);
+        assert!(split_answers("I couldn't read it.", &names).is_empty());
+        let footer = row_footer(&names, "claude", true);
+        assert!(
+            footer.contains(r#"{"B2": "…", "Notes!C2": "…"}."#),
+            "{footer}"
+        );
+        assert!(!row_footer(&names, "mine", false).contains("cite_cell"));
     }
 }

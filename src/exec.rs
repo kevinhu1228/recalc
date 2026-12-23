@@ -129,7 +129,7 @@ impl Drop for Member<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Output {
     pub stdout: String,
     pub stderr: String,

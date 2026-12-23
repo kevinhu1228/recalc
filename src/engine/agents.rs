@@ -9,11 +9,77 @@ impl Engine {
     /// Each headless run gets its own MCP config (`recalc mcp --cell <name>`), so
     /// its writes carry the cell's name.
     pub(super) fn agent_command(&self, name: &str, source: &str) -> Result<String, String> {
-        let mcp = self.store.mcp_cell_config_path(name);
-        let depth = self.depth + 1;
-        self.agent_command_with(name, source, false, &|call, setup, task, _| {
-            agent::command(call, setup, task, &mcp.to_string_lossy(), name, depth)
+        let call = agent::parse(def_body(source))?;
+        let task = self.agent_task(name, &call, false);
+        self.run_command(&[name.to_string()], &call, &task)
+    }
+
+    /// The command of the headless run that computes `names`, one cell or the
+    /// cells of a row that share it, given `task`.
+    pub(super) fn run_command(
+        &self,
+        names: &[String],
+        call: &agent::Call,
+        task: &str,
+    ) -> Result<String, String> {
+        let mcp = self.store.mcp_cell_config_path(&names[0]);
+        let mut dirs: Vec<String> = names.iter().flat_map(|n| self.input_dirs(n)).collect();
+        dirs.sort();
+        dirs.dedup();
+        let setup = agent::Setup {
+            dirs: &dirs,
+            ..self.setup()
+        };
+        agent::command(
+            call,
+            setup,
+            task,
+            &mcp.to_string_lossy(),
+            names,
+            self.depth + 1,
+        )
+    }
+
+    /// What `per='row'` cells must have in common to share a run: the sheet
+    /// and row, the agent and its model, and how deep the run is. None for a
+    /// cell that runs on its own.
+    pub(super) fn row_key(&self, name: &str) -> Option<RowKey> {
+        let cell = self.cells.get(name)?;
+        if cell.kind != CellKind::AgentCall {
+            return None;
+        }
+        let call = agent::parse(def_body(cell.source.as_deref()?)).ok()?;
+        if !call.per_row {
+            return None;
+        }
+        let (sheet, _, row) = cell_coord(name)?;
+        Some(RowKey {
+            sheet: sheet.map(str::to_string),
+            row,
+            agent: call.agent,
+            model: call.model,
+            depth: self.adopted_depth.get(name).copied(),
         })
+    }
+
+    /// The prompt of a run that answers several cells of a row: each cell's
+    /// own, numbered, then how to hand the answers back.
+    pub(super) fn row_task(&self, names: &[String]) -> Result<String, String> {
+        let mut task = String::new();
+        let mut agent = String::new();
+        for (i, name) in names.iter().enumerate() {
+            let source = self.cells.get(name).and_then(|c| c.source.as_deref());
+            let call = agent::parse(def_body(source.unwrap_or_default()))?;
+            if i > 0 {
+                task.push_str("\n\n");
+            }
+            task.push_str(&format!("Task {}, for cell {name}:\n", i + 1));
+            task.push_str(&self.agent_prompt(name, &call, false));
+            agent = call.agent;
+        }
+        let tools = agent::has_board_tools(&agent, self.setup());
+        task.push_str(&agent::row_footer(names, &agent, tools));
+        Ok(task)
     }
 
     /// The command a live session of this agent cell runs in its PTY, under
@@ -309,6 +375,15 @@ impl Engine {
         Ok(())
     }
 
+    /// The other agent cells answered in `name`'s conversation (`per='row'`).
+    pub fn conversation_mates(&self, name: &str) -> Vec<String> {
+        self.cells
+            .keys()
+            .filter(|n| *n != name && self.same_conversation(name, n))
+            .cloned()
+            .collect()
+    }
+
     /// Every conversation id the board holds: its cells' and the driver's.
     pub fn session_ids(&self) -> Vec<String> {
         self.cells
@@ -457,6 +532,14 @@ impl Engine {
     /// The prompt an agent cell's run (or `live` session) is given: its call,
     /// refs filled in, the grid context, and the footer about the cell.
     pub(super) fn agent_task(&self, name: &str, call: &agent::Call, live: bool) -> String {
+        let tools = agent::has_board_tools(&call.agent, self.setup());
+        let mut task = self.agent_prompt(name, call, live);
+        task.push_str(&agent::footer(name, &call.agent, live, tools));
+        task
+    }
+
+    /// `agent_task` without the footer.
+    fn agent_prompt(&self, name: &str, call: &agent::Call, live: bool) -> String {
         let mut task =
             agent::task_text(call, &|dep, form| self.interp_lookup_from(name, dep, form));
         // Tell the agent the answer type, unless the prompt already does.
@@ -508,9 +591,18 @@ impl Engine {
         if !live {
             task.push_str(&self.last_answer_note(name).unwrap_or_default());
         }
-        task.push_str(&agent::footer(name, &call.agent, live, tools));
         task
     }
+}
+
+/// See `Engine::row_key`.
+#[derive(PartialEq)]
+pub(super) struct RowKey {
+    sheet: Option<String>,
+    row: u32,
+    agent: String,
+    model: Option<String>,
+    depth: Option<u32>,
 }
 
 /// `cmd` run as agent `id`, so `recalc` from its shell writes as that agent
