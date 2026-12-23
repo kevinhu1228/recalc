@@ -47,7 +47,7 @@ In its current form, recalc gives you and your agents one shared grid. Every cel
 
 **Run a few agents at once without losing track.** Give each agent its own row and watch them all on one screen. Anything that needs you (a question, an error, a finished answer) lands in one list called **Needs You**. Or let the **Driver**, an agent that works the board for you, set things up from a prompt.
 
-**Keep your work on your computer.** There's no account, no server and no tracking. The only request recalc makes on its own is a once-a-day check for a new version, which you can turn off. A board is just a folder of files. The agents you connect send what they always send to their own providers. For private documents, you can [run the agents on a local model](docs/LOCAL.md).
+**Keep your work on your computer.** There's no account, no server and no tracking. The only request recalc makes on its own is a once-a-day check for a new version, which you can turn off. A board is just a folder of files. The agents you connect send what they always send to their own providers. For private documents, you can [run the agents on a local model](docs/LOCAL.md). If you're short on space, there's an experimental [1.8 GB model made for looking up single facts in cells](https://huggingface.co/sshah03/LFM3-1.7B-recalc-lookup-GGUF); check its citations, and use a larger model for judgement calls.
 
 ## See it work
 
